@@ -22,7 +22,9 @@ import (
 	authservice "github.com/anton1ks96/mykct-api/internal/auth/service"
 	chathandler "github.com/anton1ks96/mykct-api/internal/chat/handler"
 	chathub "github.com/anton1ks96/mykct-api/internal/chat/hub"
+	chatrepository "github.com/anton1ks96/mykct-api/internal/chat/repository"
 	chatpg "github.com/anton1ks96/mykct-api/internal/chat/repository/postgres"
+	chats3 "github.com/anton1ks96/mykct-api/internal/chat/repository/s3"
 	chatservice "github.com/anton1ks96/mykct-api/internal/chat/service"
 	notificationhandler "github.com/anton1ks96/mykct-api/internal/notification/handler"
 	notificationpg "github.com/anton1ks96/mykct-api/internal/notification/repository/postgres"
@@ -166,7 +168,9 @@ func main() {
 	performanceAPI := performancehandler.NewHandler(performanceSvc, authAPI.Auth(), cfg.Performance.Enabled)
 
 	// Модуль чатов. Хранилище вложений поднимается только с включёнными чатами:
-	// без них ключей S3 в конфиге нет
+	// без них ключей S3 в конфиге нет. Интерфейс заполняется только живым
+	// хранилищем, как notifier расписания
+	var chatStorage chatrepository.Storage
 	if cfg.Chat.Enabled {
 		s3Clients, err := pkgs3.NewClients(cfg.S3)
 		if err != nil {
@@ -178,13 +182,15 @@ func main() {
 		if err != nil {
 			logger.Fatal().Err(err).Msg("failed to prepare S3 bucket")
 		}
+		chatStorage = chats3.NewStorage(s3Clients)
 		logger.Info().Str("bucket", cfg.S3.Bucket).Msg("chat attachments storage ready")
 	}
 
 	chatChats := chatpg.NewChatRepository(db)
 	chatMessages := chatpg.NewMessageRepository(db)
+	chatAttachments := chatpg.NewAttachmentRepository(db)
 	chatEvents := chathub.New(chatStreamBuffer, cfg.Chat.StreamsPerUser)
-	chatSvc := chatservice.NewService(chatChats, chatMessages, chatEvents, cfg.Chat)
+	chatSvc := chatservice.NewService(chatChats, chatMessages, chatAttachments, chatStorage, chatEvents, cfg.Chat)
 	chatAPI := chathandler.NewHandler(chatSvc, authAPI.Auth(), rateLimiter, cfg.Chat,
 		chathandler.StreamOptions{
 			PingInterval: chatStreamPing,
@@ -204,11 +210,16 @@ func main() {
 	}
 	srv := server.NewServer(cfg, engine)
 
+	// Брошенные вложения чистятся вместе с файлами, а файлов без чатов нет
+	cleaners := []postgres.ExpiryCleaner{authSessions, scheduleSnapshots, scheduleStates, scheduleChanges}
+	if cfg.Chat.Enabled {
+		cleaners = append(cleaners, chatSvc)
+	}
+
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
-		postgres.RunCleanup(workerCtx, cfg.Postgres.CleanupInterval,
-			authSessions, scheduleSnapshots, scheduleStates, scheduleChanges)
+		postgres.RunCleanup(workerCtx, cfg.Postgres.CleanupInterval, cleaners...)
 	}()
 
 	// Воркеры гаснут вместе с фичей: ходить на портал ради выключенного незачем

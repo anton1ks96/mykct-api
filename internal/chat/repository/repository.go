@@ -29,12 +29,53 @@ type ChatRepository interface {
 
 // MessageRepository - сообщения чатов.
 type MessageRepository interface {
-	// Create добавляет сообщение со следующим номером чата. Сообщение с тем же
-	// (отправитель, client_id) уже есть - возвращает его и false.
-	Create(ctx context.Context, msg *domain.Message) (*domain.Message, bool, error)
+	// Create добавляет сообщение со следующим номером чата и в той же
+	// транзакции прикрепляет готовые вложения отправителя по порядку
+	// attachmentIDs. Сообщение с тем же (отправитель, client_id) уже есть -
+	// возвращает его и false. Не прикрепилось хоть одно вложение -
+	// domain.ErrAttachmentNotUploaded, сообщения нет.
+	Create(ctx context.Context, msg *domain.Message, attachmentIDs []uuid.UUID) (*domain.Message, bool, error)
+	// FindByClientID возвращает уже отправленное сообщение по ключу
+	// идемпотентности; нет - domain.ErrMessageNotFound.
+	FindByClientID(ctx context.Context, chatID uuid.UUID, senderID string, clientID uuid.UUID) (*domain.Message, error)
 	// List возвращает страницу истории; удалённые - без текста.
 	List(ctx context.Context, chatID uuid.UUID, query domain.MessageQuery) (*domain.MessagePage, error)
 	// MarkDeleted помечает сообщение удалённым; true - пометили сейчас, false -
 	// уже было удалено. Нет сообщения - domain.ErrMessageNotFound.
 	MarkDeleted(ctx context.Context, chatID uuid.UUID, seq int64, by string, at time.Time) (bool, error)
+}
+
+// AttachmentRepository - вложения сообщений.
+type AttachmentRepository interface {
+	// Reserve заводит вложение, если оно влезает в квоту загрузчика за сутки и
+	// неделю. Проверка и вставка идут под замком пользователя, поэтому
+	// параллельные загрузки квоту не обходят. Не влезает - *domain.QuotaError.
+	Reserve(ctx context.Context, att *domain.Attachment, quota domain.Quota, now time.Time) error
+	// FindUnbound возвращает неотправленные и непросроченные вложения
+	// загрузчика в чате из списка ids.
+	FindUnbound(ctx context.Context, chatID uuid.UUID, uploaderID string, ids []uuid.UUID, now time.Time) ([]domain.Attachment, error)
+	// MarkReady отмечает файл проверенным и лежащим под постоянным ключом.
+	MarkReady(ctx context.Context, id uuid.UUID, storageKey string) error
+	// ByMessages возвращает вложения сообщений по порядку внутри каждого.
+	ByMessages(ctx context.Context, keys []domain.MessageKey) ([]domain.Attachment, error)
+	// DeleteExpired удаляет неотправленные просроченные вложения и возвращает
+	// ключи их файлов.
+	DeleteExpired(ctx context.Context, now time.Time) ([]string, error)
+}
+
+// Storage - S3-хранилище файлов вложений.
+type Storage interface {
+	// PresignUpload выдаёт форму presigned POST под точный ключ, тип и размер.
+	PresignUpload(ctx context.Context, key, mime string, size int64, expiresAt time.Time) (*domain.UploadForm, error)
+	// Size возвращает размер загруженного объекта; нет объекта -
+	// domain.ErrAttachmentNotUploaded.
+	Size(ctx context.Context, key string) (int64, error)
+	// Promote копирует объект в постоянный ключ и удаляет загрузочный: по
+	// живой ещё политике файл после отправки уже не подменить.
+	Promote(ctx context.Context, from, to string) error
+	// PresignDownload выдаёт ссылку на скачивание с заданными типом и
+	// Content-Disposition.
+	PresignDownload(ctx context.Context, key, mime, disposition string, ttl time.Duration) (string, error)
+	// Remove удаляет объекты; отсутствующие ошибкой не считаются.
+	Remove(ctx context.Context, keys []string) error
 }

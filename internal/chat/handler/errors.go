@@ -21,6 +21,14 @@ const (
 	CodeChatReadOnly = "CHAT_READ_ONLY"
 	// CodeMessageNotFound - сообщения с таким номером в чате нет.
 	CodeMessageNotFound = "MESSAGE_NOT_FOUND"
+	// CodeAttachmentTypeNotAllowed - расширение файла не из списка разрешённых.
+	CodeAttachmentTypeNotAllowed = "ATTACHMENT_TYPE_NOT_ALLOWED"
+	// CodeAttachmentTooLarge - файл больше предела.
+	CodeAttachmentTooLarge = "ATTACHMENT_TOO_LARGE"
+	// CodeMediaQuotaExceeded - квота загрузок за сутки или неделю исчерпана.
+	CodeMediaQuotaExceeded = "MEDIA_QUOTA_EXCEEDED"
+	// CodeAttachmentNotUploaded - файл не загружен, чужой, просрочен или уже отправлен.
+	CodeAttachmentNotUploaded = "ATTACHMENT_NOT_UPLOADED"
 )
 
 // mapDomainError переводит доменную ошибку в статус и тело ответа. Наружу
@@ -44,9 +52,40 @@ func (h *Handler) mapDomainError(err error) (int, httpapi.APIError) {
 	case errors.Is(err, domain.ErrMessageTooLong):
 		return http.StatusBadRequest, fieldError("content",
 			fmt.Sprintf("Не длиннее %d символов", h.messageMaxLength))
+	case errors.Is(err, domain.ErrAttachmentTypeNotAllowed):
+		return http.StatusUnsupportedMediaType, httpapi.NewError(CodeAttachmentTypeNotAllowed,
+			"Такие файлы отправлять нельзя: можно фото, видео, pdf, документы Office, txt и zip")
+	case errors.Is(err, domain.ErrAttachmentTooLarge):
+		return http.StatusRequestEntityTooLarge, httpapi.NewErrorf(CodeAttachmentTooLarge,
+			"Файл больше %d МБ", h.maxFileBytes>>20)
+	case errors.Is(err, domain.ErrQuotaExceeded):
+		return http.StatusForbidden, quotaError(err)
+	case errors.Is(err, domain.ErrAttachmentNotUploaded):
+		return http.StatusConflict, httpapi.NewError(CodeAttachmentNotUploaded,
+			"Файл не загрузился или устарел, прикрепите его заново")
+	case errors.Is(err, domain.ErrInvalidAttachment):
+		return http.StatusBadRequest, httpapi.NewError(httpapi.CodeValidationError,
+			"Проверьте вложения: имя файла, размер, превью и не больше 10 файлов в сообщении")
 	default:
 		return http.StatusInternalServerError, httpapi.InternalError()
 	}
+}
+
+// quotaError - сколько из квоты осталось, в окне, которое не пустило файл.
+func quotaError(err error) httpapi.APIError {
+	var quota *domain.QuotaError
+	if !errors.As(err, &quota) {
+		return httpapi.NewError(CodeMediaQuotaExceeded, "Лимит загрузки файлов исчерпан, попробуйте позже")
+	}
+
+	window := "сутки"
+	if quota.Window == domain.QuotaWeek {
+		window = "неделю"
+	}
+	left := max(quota.Limit-quota.Used, 0)
+
+	return httpapi.NewErrorf(CodeMediaQuotaExceeded, "Лимит файлов на %s - %d МБ, осталось %d МБ",
+		window, quota.Limit>>20, left>>20)
 }
 
 // abortWithDomainError отвечает ошибкой, разобранной по доменному типу.

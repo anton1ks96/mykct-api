@@ -23,9 +23,27 @@ type Viewer struct {
 
 // SendMessageInput - сообщение, которое прислал клиент.
 type SendMessageInput struct {
-	ChatID   uuid.UUID
-	ClientID uuid.UUID // Ключ идемпотентности: повтор отдаёт то же сообщение
-	Content  string
+	ChatID        uuid.UUID
+	ClientID      uuid.UUID // Ключ идемпотентности: повтор отдаёт то же сообщение
+	Content       string
+	AttachmentIDs []uuid.UUID // По порядку в сообщении, без повторов
+}
+
+// CreateAttachmentInput - заявка на вложение: что клиент собирается загрузить.
+type CreateAttachmentInput struct {
+	ChatID     uuid.UUID
+	Name       string
+	Size       int64
+	Width      int
+	Height     int
+	DurationMS int
+	Thumb      []byte
+}
+
+// AttachmentUpload - заведённое вложение и форма его загрузки в хранилище.
+type AttachmentUpload struct {
+	Attachment domain.Attachment
+	Form       domain.UploadForm
 }
 
 // ChatView - чат в списке пользователя.

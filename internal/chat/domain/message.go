@@ -8,14 +8,15 @@ import (
 
 // Message - сообщение чата.
 type Message struct {
-	ChatID     uuid.UUID
-	Seq        int64     // Номер в чате, без дыр и в порядке коммита
-	ClientID   uuid.UUID // Ключ идемпотентности от клиента
-	SenderID   string    // Логин отправителя
-	SenderName string    // ФИО отправителя на момент отправки
-	Content    string
-	CreatedAt  time.Time
-	DeletedAt  time.Time // Нулевое - не удалено
+	ChatID      uuid.UUID
+	Seq         int64     // Номер в чате, без дыр и в порядке коммита
+	ClientID    uuid.UUID // Ключ идемпотентности от клиента
+	SenderID    string    // Логин отправителя
+	SenderName  string    // ФИО отправителя на момент отправки
+	Content     string
+	CreatedAt   time.Time
+	DeletedAt   time.Time    // Нулевое - не удалено
+	Attachments []Attachment // По порядку в сообщении
 }
 
 // Deleted сообщает, удалено ли сообщение администратором.

@@ -67,19 +67,23 @@ func NewMessageRepository(db *sqlx.DB) *MessageRepository {
 // блокировкой строки чата, поэтому идёт без дыр и в порядке коммита: читатель
 // не увидит N+1 раньше N. Поиск повтора - отдельный оператор после блокировки:
 // в READ COMMITTED он видит сообщение, закоммиченное тем, кого ждали.
-func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) (*domain.Message, bool, error) {
+func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message, attachmentIDs []uuid.UUID) (*domain.Message, bool, error) {
 	op := logger.NewLogOp(ctx, log, "Create")
 
-	created, isNew, err := r.create(ctx, msg)
+	created, isNew, err := r.create(ctx, msg, attachmentIDs)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation {
 		// Страховка: повтор, проскочивший мимо блокировки, отдаёт уже созданное
-		existing, findErr := r.findByClientID(ctx, r.db, msg)
+		existing, findErr := r.findByClientID(ctx, r.db, msg.ChatID, msg.SenderID, msg.ClientID)
 		if findErr != nil {
 			op.Failed(findErr).Str("chat_id", msg.ChatID.String()).Msg("failed to read duplicate message")
 			return nil, false, findErr
 		}
 		return existing, false, nil
+	}
+	if errors.Is(err, domain.ErrAttachmentNotUploaded) {
+		op.Warn().Str("chat_id", msg.ChatID.String()).Msg("attachments are not ready, message rejected")
+		return nil, false, err
 	}
 	if err != nil {
 		op.Failed(err).Str("chat_id", msg.ChatID.String()).Msg("failed to create message")
@@ -93,7 +97,7 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) (*d
 }
 
 // create - транзакция отправки без разбора ошибок.
-func (r *MessageRepository) create(ctx context.Context, msg *domain.Message) (*domain.Message, bool, error) {
+func (r *MessageRepository) create(ctx context.Context, msg *domain.Message, attachmentIDs []uuid.UUID) (*domain.Message, bool, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to begin transaction: %w", err)
@@ -116,7 +120,7 @@ func (r *MessageRepository) create(ctx context.Context, msg *domain.Message) (*d
 	}
 
 	// 2. Повтор отправки
-	existing, err := r.findByClientID(ctx, tx, msg)
+	existing, err := r.findByClientID(ctx, tx, msg.ChatID, msg.SenderID, msg.ClientID)
 	if err == nil {
 		return existing, false, nil
 	}
@@ -142,7 +146,26 @@ func (r *MessageRepository) create(ctx context.Context, msg *domain.Message) (*d
 		return nil, false, fmt.Errorf("failed to insert message: %w", err)
 	}
 
-	// 4. Своё сообщение отправитель уже прочитал
+	// 4. Вложения: только свои, этого чата, проверенные, ещё не отправленные и
+	// не просроченные. Не прикрепилось хоть одно - откат вместе с номером
+	if len(attachmentIDs) > 0 {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE chat_attachments a
+			SET message_seq = $3, position = ids.ord, expires_at = NULL
+			FROM unnest($4::uuid[]) WITH ORDINALITY AS ids(id, ord)
+			WHERE a.id = ids.id AND a.chat_id = $1 AND a.uploader_id = $2
+				AND a.status = $5 AND a.message_seq IS NULL AND a.expires_at > $6`,
+			created.ChatID, created.SenderID, created.Seq, uuidStrings(attachmentIDs), domain.AttachmentReady,
+			created.CreatedAt)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to attach files: %w", err)
+		}
+		if attached, _ := res.RowsAffected(); attached != int64(len(attachmentIDs)) {
+			return nil, false, domain.ErrAttachmentNotUploaded
+		}
+	}
+
+	// 5. Своё сообщение отправитель уже прочитал
 	_, err = tx.ExecContext(ctx, `
 		UPDATE chat_members SET last_read_seq = GREATEST(last_read_seq, $3)
 		WHERE chat_id = $1 AND user_id = $2`, created.ChatID, created.SenderID, created.Seq)
@@ -157,14 +180,24 @@ func (r *MessageRepository) create(ctx context.Context, msg *domain.Message) (*d
 	return &created, true, nil
 }
 
-// findByClientID ищет уже отправленное сообщение по ключу идемпотентности.
-func (r *MessageRepository) findByClientID(ctx context.Context, q sqlx.QueryerContext, msg *domain.Message) (*domain.Message, error) {
+// FindByClientID возвращает уже отправленное сообщение по ключу идемпотентности.
+func (r *MessageRepository) FindByClientID(ctx context.Context, chatID uuid.UUID, senderID string, clientID uuid.UUID) (*domain.Message, error) {
+	msg, err := r.findByClientID(ctx, r.db, chatID, senderID, clientID)
+	if err != nil && !errors.Is(err, domain.ErrMessageNotFound) {
+		logger.NewLogOp(ctx, log, "FindByClientID").Failed(err).Str("chat_id", chatID.String()).
+			Msg("failed to find message by client id")
+	}
+	return msg, err
+}
+
+// findByClientID ищет сообщение по ключу идемпотентности в базе или транзакции.
+func (r *MessageRepository) findByClientID(ctx context.Context, q sqlx.QueryerContext, chatID uuid.UUID, senderID string, clientID uuid.UUID) (*domain.Message, error) {
 	query := `SELECT ` + messageColumns + `
 		FROM chat_messages
 		WHERE chat_id = $1 AND sender_id = $2 AND client_id = $3`
 
 	var row messageRow
-	if err := sqlx.GetContext(ctx, q, &row, query, msg.ChatID, msg.SenderID, msg.ClientID); err != nil {
+	if err := sqlx.GetContext(ctx, q, &row, query, chatID, senderID, clientID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrMessageNotFound
 		}

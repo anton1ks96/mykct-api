@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -15,15 +16,20 @@ import (
 func (s *Service) SendMessage(ctx context.Context, v *Viewer, in SendMessageInput) (*domain.Message, error) {
 	op := logger.NewLogOp(ctx, log, "SendMessage")
 
-	// 1. Текст: пробелы по краям не считаются
+	// 1. Текст и вложения: пробелы по краям не считаются, пустой текст - только
+	// с вложениями
 	content := strings.TrimSpace(in.Content)
-	if content == "" {
+	if content == "" && len(in.AttachmentIDs) == 0 {
 		logFailure(op, domain.ErrEmptyMessage, "empty message rejected")
 		return nil, domain.ErrEmptyMessage
 	}
 	if utf8.RuneCountInString(content) > s.cfg.MessageMaxLength {
 		logFailure(op, domain.ErrMessageTooLong, "long message rejected")
 		return nil, domain.ErrMessageTooLong
+	}
+	if len(in.AttachmentIDs) > maxAttachments {
+		logFailure(op, domain.ErrInvalidAttachment, "too many attachments")
+		return nil, domain.ErrInvalidAttachment
 	}
 
 	// 2. Участие и право писать
@@ -37,24 +43,46 @@ func (s *Service) SendMessage(ctx context.Context, v *Viewer, in SendMessageInpu
 		return nil, domain.ErrReadOnly
 	}
 
-	// 3. Запись с номером под блокировкой чата
+	// 3. Повтор отдаётся до проверки вложений: они уже прикреплены
+	existing, err := s.messages.FindByClientID(ctx, chat.ID, v.ID, in.ClientID)
+	if err == nil {
+		if err := s.withAttachments(ctx, []*domain.Message{existing}); err != nil {
+			return nil, fmt.Errorf("failed to load attachments: %w", err)
+		}
+		op.Debug().Str("chat_id", chat.ID.String()).Int64("seq", existing.Seq).Msg("message repeated")
+		return existing, nil
+	}
+	if !errors.Is(err, domain.ErrMessageNotFound) {
+		return nil, fmt.Errorf("failed to check repeated message: %w", err)
+	}
+
+	// 4. Файлы: загружены ровно заявленного размера и перенесены в постоянные ключи
+	if err := s.prepareAttachments(ctx, v, chat.ID, in.AttachmentIDs); err != nil {
+		logFailure(op, err, "attachments are not ready")
+		return nil, err
+	}
+
+	// 5. Запись с номером под блокировкой чата и привязкой вложений
 	msg, isNew, err := s.messages.Create(ctx, &domain.Message{
-		ChatID:     in.ChatID,
+		ChatID:     chat.ID,
 		ClientID:   in.ClientID,
 		SenderID:   v.ID,
 		SenderName: v.Name,
 		Content:    content,
 		CreatedAt:  s.now().UTC(),
-	})
+	}, in.AttachmentIDs)
 	if err != nil {
 		logFailure(op, err, "failed to store message")
 		return nil, fmt.Errorf("failed to store message: %w", err)
 	}
+	if err := s.withAttachments(ctx, []*domain.Message{msg}); err != nil {
+		return nil, fmt.Errorf("failed to load attachments: %w", err)
+	}
 
-	op.Info().Str("chat_id", in.ChatID.String()).Int64("seq", msg.Seq).Bool("new", isNew).
-		Msg("message sent")
+	op.Info().Str("chat_id", chat.ID.String()).Int64("seq", msg.Seq).Bool("new", isNew).
+		Int("attachments", len(msg.Attachments)).Msg("message sent")
 
-	// 4. Событие - после коммита и только для новой вставки: повтор уже разослан
+	// 6. Событие - после коммита и только для новой вставки: повтор уже разослан
 	if isNew {
 		s.events.Publish(msg.ChatID, domain.Event{Type: domain.EventMessage, ChatID: msg.ChatID, Seq: msg.Seq, Message: msg})
 	}

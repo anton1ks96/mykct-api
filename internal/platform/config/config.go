@@ -188,9 +188,13 @@ type (
 
 	// ChatConfig содержит настройки чатов.
 	ChatConfig struct {
-		Enabled          bool // Включены ли чаты: выключенные отвечают 503
-		MessageMaxLength int  // Предел текста сообщения в символах
-		StreamsPerUser   int  // Потоков событий на пользователя; лишний выбивает самый старый
+		Enabled          bool          // Включены ли чаты: выключенные отвечают 503
+		MessageMaxLength int           // Предел текста сообщения в символах
+		StreamsPerUser   int           // Потоков событий на пользователя; лишний выбивает самый старый
+		MaxFileBytes     int64         // Предел одного файла
+		QuotaDayBytes    int64         // Сколько пользователь загружает за скользящие сутки
+		QuotaWeekBytes   int64         // Сколько пользователь загружает за скользящие семь дней
+		MediaURLTTL      time.Duration // Сколько живёт ссылка на скачивание
 	}
 
 	// S3Config содержит настройки S3-совместимого хранилища вложений (MinIO).
@@ -481,6 +485,26 @@ func setFromEnv(cfg *Config) error {
 	cfg.Chat.StreamsPerUser = getEnvAsInt("CHAT_STREAMS_PER_USER", 5)
 	if cfg.Chat.StreamsPerUser < 1 {
 		return fmt.Errorf("CHAT_STREAMS_PER_USER must be positive")
+	}
+
+	// Медиа чатов: размеры в мегабайтах (МиБ), квота - на пользователя
+	cfg.Chat.MaxFileBytes = int64(getEnvAsInt("CHAT_MEDIA_MAX_FILE_MB", 15)) << 20
+	cfg.Chat.QuotaDayBytes = int64(getEnvAsInt("CHAT_MEDIA_QUOTA_DAY_MB", 100)) << 20
+	cfg.Chat.QuotaWeekBytes = int64(getEnvAsInt("CHAT_MEDIA_QUOTA_WEEK_MB", 300)) << 20
+	if cfg.Chat.MaxFileBytes <= 0 {
+		return fmt.Errorf("CHAT_MEDIA_MAX_FILE_MB must be positive")
+	}
+	// Квота меньше файла не пропустила бы и один файл предельного размера
+	if cfg.Chat.QuotaDayBytes < cfg.Chat.MaxFileBytes || cfg.Chat.QuotaWeekBytes < cfg.Chat.QuotaDayBytes {
+		return fmt.Errorf("chat media limits must satisfy MAX_FILE_MB <= QUOTA_DAY_MB <= QUOTA_WEEK_MB")
+	}
+	cfg.Chat.MediaURLTTL, err = getEnvAsDuration("CHAT_MEDIA_URL_TTL", 6*time.Hour)
+	if err != nil {
+		return fmt.Errorf("invalid CHAT_MEDIA_URL_TTL: %w", err)
+	}
+	// Подпись S3 SigV4 живёт не дольше семи дней
+	if cfg.Chat.MediaURLTTL < time.Minute || cfg.Chat.MediaURLTTL > 7*24*time.Hour {
+		return fmt.Errorf("CHAT_MEDIA_URL_TTL must be between 1m and 168h")
 	}
 
 	// Хранилище вложений нужно только чатам: без них ключи не спрашиваются

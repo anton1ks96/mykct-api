@@ -33,6 +33,18 @@ func (s *Service) ListChats(ctx context.Context, v *Viewer) ([]ChatView, error) 
 		return nil, fmt.Errorf("failed to list chats: %w", err)
 	}
 
+	// Превью последнего сообщения показывает и его вложение
+	var last []*domain.Message
+	for i := range summaries {
+		if summaries[i].LastMessage != nil {
+			last = append(last, summaries[i].LastMessage)
+		}
+	}
+	if err := s.withAttachments(ctx, last); err != nil {
+		op.Failed(err).Str("user_id", v.ID).Msg("failed to load attachments")
+		return nil, fmt.Errorf("failed to load attachments: %w", err)
+	}
+
 	now := s.now()
 	views := make([]ChatView, 0, len(summaries))
 	for i := range summaries {

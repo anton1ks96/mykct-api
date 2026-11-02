@@ -16,4 +16,15 @@ var (
 	ErrEmptyMessage = errors.New("message is empty")
 	// ErrMessageTooLong - текст длиннее CHAT_MESSAGE_MAX_LENGTH.
 	ErrMessageTooLong = errors.New("message is too long")
+	// ErrAttachmentTypeNotAllowed - расширение файла не из списка разрешённых.
+	ErrAttachmentTypeNotAllowed = errors.New("attachment type is not allowed")
+	// ErrAttachmentTooLarge - файл больше CHAT_MEDIA_MAX_FILE_MB.
+	ErrAttachmentTooLarge = errors.New("attachment is too large")
+	// ErrInvalidAttachment - имя, размер, превью или размеры кадра не годятся.
+	ErrInvalidAttachment = errors.New("invalid attachment")
+	// ErrQuotaExceeded - файл не влезает в квоту за сутки или неделю.
+	ErrQuotaExceeded = errors.New("media quota exceeded")
+	// ErrAttachmentNotUploaded - вложение не загружено, чужое, просрочено или
+	// уже отправлено.
+	ErrAttachmentNotUploaded = errors.New("attachment is not uploaded")
 )

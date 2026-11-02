@@ -10,17 +10,28 @@ import (
 	"github.com/google/uuid"
 )
 
-// messagesStub запоминает созданные и удалённые сообщения.
+// messagesStub запоминает созданные и удалённые сообщения и вложения к ним.
 type messagesStub struct {
-	created []*domain.Message
-	deleted []int64
+	created  []*domain.Message
+	attached [][]uuid.UUID
+	deleted  []int64
 }
 
-func (s *messagesStub) Create(_ context.Context, msg *domain.Message) (*domain.Message, bool, error) {
+func (s *messagesStub) Create(_ context.Context, msg *domain.Message, attachmentIDs []uuid.UUID) (*domain.Message, bool, error) {
 	created := *msg
 	created.Seq = int64(len(s.created) + 1)
 	s.created = append(s.created, &created)
+	s.attached = append(s.attached, attachmentIDs)
 	return &created, true, nil
+}
+
+func (s *messagesStub) FindByClientID(_ context.Context, _ uuid.UUID, senderID string, clientID uuid.UUID) (*domain.Message, error) {
+	for _, msg := range s.created {
+		if msg.SenderID == senderID && msg.ClientID == clientID {
+			return msg, nil
+		}
+	}
+	return nil, domain.ErrMessageNotFound
 }
 
 func (s *messagesStub) List(context.Context, uuid.UUID, domain.MessageQuery) (*domain.MessagePage, error) {

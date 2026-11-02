@@ -14,7 +14,7 @@ import (
 )
 
 // chatTables - все таблицы чатов: связаны внешними ключами, чистятся вместе.
-var chatTables = []string{"chat_messages", "chat_member_syncs", "chat_members", "chats"}
+var chatTables = []string{"chat_attachments", "chat_messages", "chat_member_syncs", "chat_members", "chats"}
 
 // newChatRepo поднимает хранилище чатов на чистых таблицах.
 func newChatRepo(t *testing.T) (*ChatRepository, *sqlx.DB) {

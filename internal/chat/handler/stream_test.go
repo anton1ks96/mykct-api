@@ -53,12 +53,35 @@ type streamMessages struct {
 	seq int64
 }
 
-func (s *streamMessages) Create(_ context.Context, msg *domain.Message) (*domain.Message, bool, error) {
+func (s *streamMessages) Create(_ context.Context, msg *domain.Message, _ []uuid.UUID) (*domain.Message, bool, error) {
 	s.seq++
 	created := *msg
 	created.Seq = s.seq
 	return &created, true, nil
 }
+
+func (s *streamMessages) FindByClientID(context.Context, uuid.UUID, string, uuid.UUID) (*domain.Message, error) {
+	return nil, domain.ErrMessageNotFound
+}
+
+// streamAttachments - вложений в тесте потока нет.
+type streamAttachments struct{}
+
+func (streamAttachments) Reserve(context.Context, *domain.Attachment, domain.Quota, time.Time) error {
+	return nil
+}
+
+func (streamAttachments) FindUnbound(context.Context, uuid.UUID, string, []uuid.UUID, time.Time) ([]domain.Attachment, error) {
+	return nil, nil
+}
+
+func (streamAttachments) MarkReady(context.Context, uuid.UUID, string) error { return nil }
+
+func (streamAttachments) ByMessages(context.Context, []domain.MessageKey) ([]domain.Attachment, error) {
+	return nil, nil
+}
+
+func (streamAttachments) DeleteExpired(context.Context, time.Time) ([]string, error) { return nil, nil }
 
 func (s *streamMessages) List(context.Context, uuid.UUID, domain.MessageQuery) (*domain.MessagePage, error) {
 	return &domain.MessagePage{}, nil
@@ -76,7 +99,7 @@ func streamServer(t *testing.T, tokenTTL time.Duration) (*httptest.Server, *serv
 
 	chatID := uuid.New()
 	cfg := config.ChatConfig{Enabled: true, MessageMaxLength: 100, StreamsPerUser: 5}
-	svc := service.NewService(&streamChats{chat: chatID}, &streamMessages{}, hub.New(8, 5), cfg)
+	svc := service.NewService(&streamChats{chat: chatID}, &streamMessages{}, streamAttachments{}, nil, hub.New(8, 5), cfg)
 
 	auth := func(c *gin.Context) {
 		authctx.Set(c, &authdomain.UserExtended{

@@ -51,7 +51,7 @@ func TestCreateNumbersMessages(t *testing.T) {
 
 	first := message(chatID, "первое")
 	for i, msg := range []*domain.Message{first, message(chatID, "второе")} {
-		created, isNew, err := repo.Create(ctx, msg)
+		created, isNew, err := repo.Create(ctx, msg, nil)
 		if err != nil {
 			t.Fatalf("Create() returned error: %v", err)
 		}
@@ -60,7 +60,7 @@ func TestCreateNumbersMessages(t *testing.T) {
 		}
 	}
 
-	repeat, isNew, err := repo.Create(ctx, first)
+	repeat, isNew, err := repo.Create(ctx, first, nil)
 	if err != nil {
 		t.Fatalf("repeated Create() returned error: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestCreateConcurrent(t *testing.T) {
 			if i%2 == 0 {
 				msg = retried
 			}
-			created, isNew, err := repo.Create(ctx, msg)
+			created, isNew, err := repo.Create(ctx, msg, nil)
 			if err != nil {
 				errs <- err
 				return
@@ -141,7 +141,7 @@ func TestListPages(t *testing.T) {
 	ctx := context.Background()
 
 	for range 7 {
-		if _, _, err := repo.Create(ctx, message(chatID, "текст")); err != nil {
+		if _, _, err := repo.Create(ctx, message(chatID, "текст"), nil); err != nil {
 			t.Fatalf("Create() returned error: %v", err)
 		}
 	}
@@ -180,7 +180,7 @@ func TestMarkDeleted(t *testing.T) {
 	ctx := context.Background()
 
 	for _, content := range []string{"оставить", "удалить"} {
-		if _, _, err := repo.Create(ctx, message(chatID, content)); err != nil {
+		if _, _, err := repo.Create(ctx, message(chatID, content), nil); err != nil {
 			t.Fatalf("Create() returned error: %v", err)
 		}
 	}

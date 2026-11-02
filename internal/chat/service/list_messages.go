@@ -35,6 +35,15 @@ func (s *Service) ListMessages(ctx context.Context, v *Viewer, chatID uuid.UUID,
 		return nil, err
 	}
 
+	msgs := make([]*domain.Message, 0, len(page.Messages))
+	for i := range page.Messages {
+		msgs = append(msgs, &page.Messages[i])
+	}
+	if err := s.withAttachments(ctx, msgs); err != nil {
+		op.Failed(err).Str("chat_id", chatID.String()).Msg("failed to load attachments")
+		return nil, err
+	}
+
 	op.Debug().Str("chat_id", chatID.String()).Int("messages", len(page.Messages)).Msg("messages listed")
 
 	return page, nil

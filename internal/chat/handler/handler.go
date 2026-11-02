@@ -2,7 +2,9 @@
 package handler
 
 import (
+	"encoding/base64"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/anton1ks96/mykct-api/internal/auth/authctx"
@@ -24,6 +26,8 @@ const (
 	writeBurst  = 10
 	streamRate  = 10
 	streamBurst = 5
+	uploadRate  = 20
+	uploadBurst = 10
 )
 
 // maxBodyBytes - предел JSON-тела запроса: текст сообщения в 4096 символов
@@ -35,8 +39,9 @@ type Handler struct {
 	service          *service.Service
 	auth             gin.HandlerFunc // Middleware модуля auth, кладёт пользователя в контекст
 	rateLimiter      *middleware.RateLimiter
-	enabled          bool // Выключенные чаты отвечают 503 на всех маршрутах
-	messageMaxLength int  // Для текста ошибки о длинном сообщении
+	enabled          bool  // Выключенные чаты отвечают 503 на всех маршрутах
+	messageMaxLength int   // Для текста ошибки о длинном сообщении
+	maxFileBytes     int64 // Для текста ошибки о большом файле
 	streamOpts       StreamOptions
 }
 
@@ -54,6 +59,7 @@ func NewHandler(
 		rateLimiter:      rateLimiter,
 		enabled:          cfg.Enabled,
 		messageMaxLength: cfg.MessageMaxLength,
+		maxFileBytes:     cfg.MaxFileBytes,
 		streamOpts:       stream,
 	}
 }
@@ -71,6 +77,7 @@ func (h *Handler) Init(v1 *gin.RouterGroup) {
 		chats.GET("/:id/messages", read, h.listMessages)
 		chats.POST("/:id/messages", write, h.sendMessage)
 		chats.DELETE("/:id/messages/:seq", write, h.deleteMessage)
+		chats.POST("/:id/attachments", h.rateLimiter.Limit(uploadRate, uploadBurst), h.createAttachment)
 	}
 }
 
@@ -136,11 +143,17 @@ func (h *Handler) sendMessage(c *gin.Context) {
 		abortWithFieldError(c, "client_id", "Ожидается UUID")
 		return
 	}
+	attachmentIDs, ok := parseAttachmentIDs(req.AttachmentIDs)
+	if !ok {
+		abortWithFieldError(c, "attachment_ids", "Ожидаются UUID без повторов")
+		return
+	}
 
 	msg, err := h.service.SendMessage(c.Request.Context(), viewer(c), service.SendMessageInput{
-		ChatID:   chatID,
-		ClientID: clientID,
-		Content:  req.Content,
+		ChatID:        chatID,
+		ClientID:      clientID,
+		Content:       req.Content,
+		AttachmentIDs: attachmentIDs,
 	})
 	if err != nil {
 		h.abortWithDomainError(c, err)
@@ -170,6 +183,57 @@ func (h *Handler) deleteMessage(c *gin.Context) {
 	}
 
 	c.Status(http.StatusNoContent)
+}
+
+// createAttachment заводит вложение и отдаёт форму загрузки в хранилище.
+func (h *Handler) createAttachment(c *gin.Context) {
+	chatID, ok := chatIDParam(c)
+	if !ok {
+		h.abortWithDomainError(c, domain.ErrChatNotFound)
+		return
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+
+	var req createAttachmentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		abortWithValidationError(c, &req, err)
+		return
+	}
+	thumb, err := base64.StdEncoding.DecodeString(req.Thumb)
+	if err != nil {
+		abortWithFieldError(c, "thumb", "Ожидается base64")
+		return
+	}
+
+	upload, err := h.service.CreateAttachment(c.Request.Context(), viewer(c), service.CreateAttachmentInput{
+		ChatID:     chatID,
+		Name:       req.Name,
+		Size:       req.Size,
+		Width:      req.Width,
+		Height:     req.Height,
+		DurationMS: req.DurationMS,
+		Thumb:      thumb,
+	})
+	if err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, newAttachmentCreatedResponse(upload))
+}
+
+// parseAttachmentIDs разбирает id вложений в любом регистре; повтор - ошибка.
+func parseAttachmentIDs(raw []string) ([]uuid.UUID, bool) {
+	ids := make([]uuid.UUID, 0, len(raw))
+	for _, s := range raw {
+		id, err := uuid.Parse(s)
+		if err != nil || slices.Contains(ids, id) {
+			return nil, false
+		}
+		ids = append(ids, id)
+	}
+	return ids, true
 }
 
 // chatIDParam разбирает id чата из пути. Кривой id - просто несуществующий чат.

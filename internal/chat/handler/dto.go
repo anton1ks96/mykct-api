@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/base64"
 	"time"
 
 	"github.com/anton1ks96/mykct-api/internal/chat/domain"
@@ -15,12 +16,55 @@ type messagesRequest struct {
 }
 
 // sendMessageRequest - сообщение от клиента. Длина текста в символах
-// проверяется сервисом, здесь - только грубый предел в байтах. client_id
-// разбирается uuid.Parse: тег uuid валидатора не пускает верхний регистр, а
+// проверяется сервисом, здесь - только грубый предел в байтах. UUID
+// разбираются uuid.Parse: тег uuid валидатора не пускает верхний регистр, а
 // iOS шлёт именно его.
 type sendMessageRequest struct {
-	ClientID string `json:"client_id" binding:"required"`
-	Content  string `json:"content" binding:"max=65536"`
+	ClientID      string   `json:"client_id" binding:"required"`
+	Content       string   `json:"content" binding:"max=65536"`
+	AttachmentIDs []string `json:"attachment_ids" binding:"max=10"`
+}
+
+// createAttachmentRequest - заявка на вложение. Тип файла сервер выводит из
+// расширения имени, превью - base64 JPEG до 4 КБ.
+type createAttachmentRequest struct {
+	Name       string `json:"name" binding:"required,max=1024"`
+	Size       int64  `json:"size" binding:"required,min=1"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	DurationMS int    `json:"duration_ms"`
+	Thumb      string `json:"thumb" binding:"max=8192"`
+}
+
+// uploadResponse - форма presigned POST: всё из fields и файл последним полем.
+type uploadResponse struct {
+	URL       string            `json:"url"`
+	Fields    map[string]string `json:"fields"`
+	ExpiresAt string            `json:"expires_at"`
+}
+
+// attachmentCreatedResponse - заведённое вложение и куда грузить файл.
+type attachmentCreatedResponse struct {
+	ID     string         `json:"id"`
+	Kind   string         `json:"kind"`
+	MIME   string         `json:"mime"`
+	Upload uploadResponse `json:"upload"`
+}
+
+// attachmentResponse - вложение в сообщении. Нули размеров и пустое превью
+// уходят как null: «не задано», а не «ноль».
+type attachmentResponse struct {
+	ID           string  `json:"id"`
+	Kind         string  `json:"kind"`
+	MIME         string  `json:"mime"`
+	Name         string  `json:"name"`
+	Size         int64   `json:"size"`
+	Width        *int    `json:"width"`
+	Height       *int    `json:"height"`
+	DurationMS   *int    `json:"duration_ms"`
+	Thumb        *string `json:"thumb"`
+	URL          string  `json:"url"`
+	URLExpiresAt string  `json:"url_expires_at"`
 }
 
 // senderResponse - отправитель сообщения.
@@ -31,14 +75,14 @@ type senderResponse struct {
 
 // messageResponse - сообщение в ответах и событиях.
 type messageResponse struct {
-	ChatID      string         `json:"chat_id"`
-	Seq         int64          `json:"seq"`
-	ClientID    string         `json:"client_id"`
-	Sender      senderResponse `json:"sender"`
-	Content     string         `json:"content"`
-	CreatedAt   string         `json:"created_at"`
-	Deleted     bool           `json:"deleted"`
-	Attachments []any          `json:"attachments"` // Пока всегда пустой: вложения - отдельная задача
+	ChatID      string               `json:"chat_id"`
+	Seq         int64                `json:"seq"`
+	ClientID    string               `json:"client_id"`
+	Sender      senderResponse       `json:"sender"`
+	Content     string               `json:"content"`
+	CreatedAt   string               `json:"created_at"`
+	Deleted     bool                 `json:"deleted"`
+	Attachments []attachmentResponse `json:"attachments"`
 }
 
 // chatResponse - чат в списке.
@@ -125,8 +169,59 @@ func newMessageResponse(msg *domain.Message) messageResponse {
 		Sender:      senderResponse{ID: msg.SenderID, Name: msg.SenderName},
 		Content:     msg.Content,
 		CreatedAt:   formatTime(msg.CreatedAt),
-		Attachments: []any{},
+		Attachments: newAttachmentResponses(msg.Attachments),
 	}
+}
+
+// newAttachmentResponses переводит вложения в ответ; пустой список - [], не null.
+func newAttachmentResponses(atts []domain.Attachment) []attachmentResponse {
+	resp := make([]attachmentResponse, 0, len(atts))
+	for i := range atts {
+		att := &atts[i]
+
+		item := attachmentResponse{
+			ID:           att.ID.String(),
+			Kind:         att.Kind,
+			MIME:         att.MIME,
+			Name:         att.Name,
+			Size:         att.Size,
+			Width:        positive(att.Width),
+			Height:       positive(att.Height),
+			DurationMS:   positive(att.DurationMS),
+			URL:          att.URL,
+			URLExpiresAt: formatTime(att.URLExpiresAt),
+		}
+		if len(att.Thumb) > 0 {
+			thumb := base64.StdEncoding.EncodeToString(att.Thumb)
+			item.Thumb = &thumb
+		}
+
+		resp = append(resp, item)
+	}
+
+	return resp
+}
+
+// newAttachmentCreatedResponse переводит заведённое вложение и форму в ответ.
+func newAttachmentCreatedResponse(upload *service.AttachmentUpload) attachmentCreatedResponse {
+	return attachmentCreatedResponse{
+		ID:   upload.Attachment.ID.String(),
+		Kind: upload.Attachment.Kind,
+		MIME: upload.Attachment.MIME,
+		Upload: uploadResponse{
+			URL:       upload.Form.URL,
+			Fields:    upload.Form.Fields,
+			ExpiresAt: formatTime(upload.Form.ExpiresAt),
+		},
+	}
+}
+
+// positive - указатель на положительное значение, иначе nil.
+func positive(v int) *int {
+	if v <= 0 {
+		return nil
+	}
+	return &v
 }
 
 // formatTime - RFC3339 в UTC без долей секунды: клиенты разбирают его

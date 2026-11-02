@@ -20,11 +20,13 @@ var log = logger.ComponentLogger("chat.service")
 
 // Service - юзкейсы чатов.
 type Service struct {
-	chats    repository.ChatRepository
-	messages repository.MessageRepository
-	events   *hub.Hub // Раздача событий открытым потокам этого инстанса
-	cfg      config.ChatConfig
-	now      func() time.Time
+	chats       repository.ChatRepository
+	messages    repository.MessageRepository
+	attachments repository.AttachmentRepository
+	storage     repository.Storage // Файлы вложений; nil, пока чаты выключены
+	events      *hub.Hub           // Раздача событий открытым потокам этого инстанса
+	cfg         config.ChatConfig
+	now         func() time.Time
 
 	mu     sync.Mutex
 	synced map[string]syncState // Снимок, уже перенесённый этим процессом, по пользователю
@@ -40,16 +42,20 @@ type syncState struct {
 func NewService(
 	chats repository.ChatRepository,
 	messages repository.MessageRepository,
+	attachments repository.AttachmentRepository,
+	storage repository.Storage,
 	events *hub.Hub,
 	cfg config.ChatConfig,
 ) *Service {
 	return &Service{
-		chats:    chats,
-		messages: messages,
-		events:   events,
-		cfg:      cfg,
-		now:      time.Now,
-		synced:   make(map[string]syncState),
+		chats:       chats,
+		messages:    messages,
+		attachments: attachments,
+		storage:     storage,
+		events:      events,
+		cfg:         cfg,
+		now:         time.Now,
+		synced:      make(map[string]syncState),
 	}
 }
 
@@ -76,7 +82,12 @@ func logFailure(op *logger.LogOp, err error, msg string) {
 		errors.Is(err, domain.ErrNotAdmin),
 		errors.Is(err, domain.ErrMessageNotFound),
 		errors.Is(err, domain.ErrEmptyMessage),
-		errors.Is(err, domain.ErrMessageTooLong):
+		errors.Is(err, domain.ErrMessageTooLong),
+		errors.Is(err, domain.ErrAttachmentTypeNotAllowed),
+		errors.Is(err, domain.ErrAttachmentTooLarge),
+		errors.Is(err, domain.ErrInvalidAttachment),
+		errors.Is(err, domain.ErrQuotaExceeded),
+		errors.Is(err, domain.ErrAttachmentNotUploaded):
 		op.Warn().Err(err).Msg(msg)
 	default:
 		op.Failed(err).Msg(msg)

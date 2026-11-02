@@ -1,0 +1,327 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/anton1ks96/mykct-api/internal/chat/domain"
+	"github.com/anton1ks96/mykct-api/internal/chat/hub"
+	"github.com/google/uuid"
+)
+
+// attachmentsStub хранит вложения в памяти.
+type attachmentsStub struct {
+	reserved []*domain.Attachment
+	quota    domain.Quota
+	unbound  []domain.Attachment
+	ready    map[uuid.UUID]string
+	bound    []domain.Attachment
+	expired  []string
+}
+
+func (s *attachmentsStub) Reserve(_ context.Context, att *domain.Attachment, quota domain.Quota, _ time.Time) error {
+	s.reserved = append(s.reserved, att)
+	s.quota = quota
+	return nil
+}
+
+func (s *attachmentsStub) FindUnbound(_ context.Context, _ uuid.UUID, _ string, ids []uuid.UUID, _ time.Time) ([]domain.Attachment, error) {
+	var found []domain.Attachment
+	for _, att := range s.unbound {
+		if slices.Contains(ids, att.ID) {
+			found = append(found, att)
+		}
+	}
+	return found, nil
+}
+
+func (s *attachmentsStub) MarkReady(_ context.Context, id uuid.UUID, storageKey string) error {
+	if s.ready == nil {
+		s.ready = make(map[uuid.UUID]string)
+	}
+	s.ready[id] = storageKey
+	return nil
+}
+
+func (s *attachmentsStub) ByMessages(context.Context, []domain.MessageKey) ([]domain.Attachment, error) {
+	return s.bound, nil
+}
+
+func (s *attachmentsStub) DeleteExpired(context.Context, time.Time) ([]string, error) {
+	return s.expired, nil
+}
+
+// storageStub - хранилище в памяти: размеры загруженных объектов и что с ними делали.
+type storageStub struct {
+	sizes    map[string]int64
+	promoted map[string]string
+	removed  []string
+}
+
+func (s *storageStub) PresignUpload(_ context.Context, key, mime string, _ int64, expiresAt time.Time) (*domain.UploadForm, error) {
+	return &domain.UploadForm{
+		URL:       "http://s3.test/mykct-chat",
+		Fields:    map[string]string{"key": key, "Content-Type": mime},
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+func (s *storageStub) Size(_ context.Context, key string) (int64, error) {
+	size, ok := s.sizes[key]
+	if !ok {
+		return 0, domain.ErrAttachmentNotUploaded
+	}
+	return size, nil
+}
+
+func (s *storageStub) Promote(_ context.Context, from, to string) error {
+	if s.promoted == nil {
+		s.promoted = make(map[string]string)
+	}
+	s.promoted[from] = to
+	return nil
+}
+
+func (s *storageStub) PresignDownload(_ context.Context, key, _, disposition string, _ time.Duration) (string, error) {
+	return "http://s3.test/" + key + "?disposition=" + disposition, nil
+}
+
+func (s *storageStub) Remove(_ context.Context, keys []string) error {
+	s.removed = append(s.removed, keys...)
+	return nil
+}
+
+// mediaService собирает сервис с заглушками вложений и чатом группы.
+func mediaService(access *domain.ChatAccess) (*Service, *messagesStub, *attachmentsStub, *storageStub) {
+	messages, atts, storage := &messagesStub{}, &attachmentsStub{}, &storageStub{}
+	svc := NewService(&chatsStub{access: access}, messages, atts, storage, hub.New(8, 5), testConfig)
+	return svc, messages, atts, storage
+}
+
+// TestCreateAttachmentValidation - имя, тип по расширению, размер и превью
+// проверяются до чата и квоты.
+func TestCreateAttachmentValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   CreateAttachmentInput
+		want error
+	}{
+		{"exe", CreateAttachmentInput{Name: "virus.exe", Size: 10}, domain.ErrAttachmentTypeNotAllowed},
+		{"svg", CreateAttachmentInput{Name: "logo.svg", Size: 10}, domain.ErrAttachmentTypeNotAllowed},
+		{"без расширения", CreateAttachmentInput{Name: "README", Size: 10}, domain.ErrAttachmentTypeNotAllowed},
+		{"больше лимита", CreateAttachmentInput{Name: "video.mp4", Size: 10<<20 + 1}, domain.ErrAttachmentTooLarge},
+		{"пустой", CreateAttachmentInput{Name: "a.jpg", Size: 0}, domain.ErrInvalidAttachment},
+		{"путь в имени", CreateAttachmentInput{Name: "../a.jpg", Size: 10}, domain.ErrInvalidAttachment},
+		{"управляющий символ", CreateAttachmentInput{Name: "a\n.jpg", Size: 10}, domain.ErrInvalidAttachment},
+		{"большое превью", CreateAttachmentInput{Name: "a.jpg", Size: 10, Thumb: make([]byte, 4097)}, domain.ErrInvalidAttachment},
+		{"отрицательная ширина", CreateAttachmentInput{Name: "a.jpg", Size: 10, Width: -1}, domain.ErrInvalidAttachment},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, atts, _ := mediaService(chatAccess(domain.WriteMembers, true))
+
+			if _, err := svc.CreateAttachment(context.Background(), student(), tc.in); !errors.Is(err, tc.want) {
+				t.Fatalf("CreateAttachment() error = %v, want %v", err, tc.want)
+			}
+			if len(atts.reserved) != 0 {
+				t.Errorf("rejected attachment was reserved")
+			}
+		})
+	}
+}
+
+// TestCreateAttachmentReserves - MIME и ключ ставит сервер, квота у студента
+// из настроек, у админа её нет, в канал курса студент не загружает.
+func TestCreateAttachmentReserves(t *testing.T) {
+	svc, _, atts, _ := mediaService(chatAccess(domain.WriteMembers, true))
+
+	upload, err := svc.CreateAttachment(context.Background(), student(), CreateAttachmentInput{
+		Name: " Фото.JPG ", Size: 1000, Width: 1280, Height: 960, Thumb: []byte{1, 2, 3},
+	})
+	if err != nil {
+		t.Fatalf("CreateAttachment() returned error: %v", err)
+	}
+
+	att := upload.Attachment
+	if att.Name != "Фото.JPG" || att.MIME != "image/jpeg" || att.Kind != domain.AttachmentImage ||
+		att.Status != domain.AttachmentPending || !strings.HasPrefix(att.StorageKey, "upload/") {
+		t.Errorf("reserved attachment = %+v", att)
+	}
+	if upload.Form.Fields["key"] != att.StorageKey || upload.Form.Fields["Content-Type"] != "image/jpeg" {
+		t.Errorf("upload form = %+v", upload.Form)
+	}
+	if atts.quota.DayBytes != testConfig.QuotaDayBytes || atts.quota.WeekBytes != testConfig.QuotaWeekBytes {
+		t.Errorf("student quota = %+v", atts.quota)
+	}
+
+	if _, err := svc.CreateAttachment(context.Background(), admin(), CreateAttachmentInput{Name: "a.pdf", Size: 1}); err != nil {
+		t.Fatalf("CreateAttachment() by admin returned error: %v", err)
+	}
+	if atts.quota.Limited() {
+		t.Errorf("admin quota = %+v, want unlimited", atts.quota)
+	}
+
+	readOnly, _, _, _ := mediaService(chatAccess(domain.WriteAdmins, true))
+	if _, err := readOnly.CreateAttachment(context.Background(), student(), CreateAttachmentInput{Name: "a.pdf", Size: 1}); !errors.Is(err, domain.ErrReadOnly) {
+		t.Errorf("CreateAttachment() in course chat error = %v, want ErrReadOnly", err)
+	}
+}
+
+// pending собирает незагруженное вложение студента в чате.
+func pending(chatID uuid.UUID, size int64) domain.Attachment {
+	id := uuid.New()
+	return domain.Attachment{
+		ID:         id,
+		ChatID:     chatID,
+		UploaderID: "i25s0001",
+		Kind:       domain.AttachmentImage,
+		MIME:       "image/jpeg",
+		Name:       "a.jpg",
+		Size:       size,
+		StorageKey: uploadKey(chatID, id),
+		Status:     domain.AttachmentPending,
+	}
+}
+
+// TestSendMessageWithAttachment - файл проверяется по размеру, переносится в
+// постоянный ключ и прикрепляется; текст с вложением может быть пустым.
+func TestSendMessageWithAttachment(t *testing.T) {
+	access := chatAccess(domain.WriteMembers, true)
+	svc, messages, atts, storage := mediaService(access)
+	att := pending(access.ID, 1000)
+	atts.unbound = []domain.Attachment{att}
+	storage.sizes = map[string]int64{att.StorageKey: 1000}
+
+	if _, err := svc.SendMessage(context.Background(), student(), SendMessageInput{
+		ChatID: access.ID, ClientID: uuid.New(), AttachmentIDs: []uuid.UUID{att.ID},
+	}); err != nil {
+		t.Fatalf("SendMessage() returned error: %v", err)
+	}
+
+	final := fileKey(access.ID, att.ID)
+	if storage.promoted[att.StorageKey] != final || atts.ready[att.ID] != final {
+		t.Errorf("attachment was not promoted: promoted %v, ready %v", storage.promoted, atts.ready)
+	}
+	if len(messages.attached) != 1 || !slices.Equal(messages.attached[0], []uuid.UUID{att.ID}) {
+		t.Errorf("attached = %v", messages.attached)
+	}
+}
+
+// TestSendMessageAttachmentNotUploaded - незагруженный, другого размера,
+// чужой или несуществующий файл не прикрепляется, и сообщение не создаётся.
+func TestSendMessageAttachmentNotUploaded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		found   bool  // Вложение нашлось среди неотправленных своих
+		size    int64 // Размер объекта в хранилище; 0 - объекта нет
+		extraID bool  // Второй id, которого нет вовсе
+	}{
+		{name: "файла нет в хранилище", found: true},
+		{name: "другой размер", found: true, size: 999},
+		{name: "чужое или уже отправленное", size: 1000},
+		{name: "второго вложения нет", found: true, size: 1000, extraID: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			access := chatAccess(domain.WriteMembers, true)
+			svc, messages, atts, storage := mediaService(access)
+			att := pending(access.ID, 1000)
+			ids := []uuid.UUID{att.ID}
+
+			if tc.found {
+				atts.unbound = []domain.Attachment{att}
+			}
+			if tc.size > 0 {
+				storage.sizes = map[string]int64{att.StorageKey: tc.size}
+			}
+			if tc.extraID {
+				ids = append(ids, uuid.New())
+			}
+
+			_, err := svc.SendMessage(context.Background(), student(), SendMessageInput{
+				ChatID: access.ID, ClientID: uuid.New(), AttachmentIDs: ids,
+			})
+			if !errors.Is(err, domain.ErrAttachmentNotUploaded) {
+				t.Fatalf("SendMessage() error = %v, want ErrAttachmentNotUploaded", err)
+			}
+			if len(messages.created) != 0 {
+				t.Errorf("message was created: %+v", messages.created)
+			}
+		})
+	}
+}
+
+// TestSendMessageRepeatSkipsAttachments - повтор с тем же client_id отдаёт
+// сообщение, не трогая файлы: они уже прикреплены.
+func TestSendMessageRepeatSkipsAttachments(t *testing.T) {
+	access := chatAccess(domain.WriteMembers, true)
+	svc, messages, atts, storage := mediaService(access)
+	att := pending(access.ID, 1000)
+	atts.unbound = []domain.Attachment{att}
+	storage.sizes = map[string]int64{att.StorageKey: 1000}
+
+	in := SendMessageInput{ChatID: access.ID, ClientID: uuid.New(), Content: "фото", AttachmentIDs: []uuid.UUID{att.ID}}
+	first, err := svc.SendMessage(context.Background(), student(), in)
+	if err != nil {
+		t.Fatalf("SendMessage() returned error: %v", err)
+	}
+
+	// Вложение уже прикреплено: повторная проверка бы его не нашла
+	atts.unbound = nil
+	repeat, err := svc.SendMessage(context.Background(), student(), in)
+	if err != nil {
+		t.Fatalf("repeated SendMessage() returned error: %v", err)
+	}
+	if repeat.Seq != first.Seq || len(messages.created) != 1 {
+		t.Errorf("repeat = seq %d, created %d messages; want seq %d and one message", repeat.Seq, len(messages.created), first.Seq)
+	}
+}
+
+// TestWithAttachmentsSignsURLs - вложения раскладываются по сообщениям и
+// получают ссылки; удалённые сообщения вложений не показывают.
+func TestWithAttachmentsSignsURLs(t *testing.T) {
+	access := chatAccess(domain.WriteMembers, true)
+	svc, _, atts, _ := mediaService(access)
+	att := pending(access.ID, 1000)
+	att.MessageSeq, att.StorageKey, att.Name = 2, fileKey(access.ID, att.ID), "Отчёт 1.pdf"
+	att.Kind, att.MIME = domain.AttachmentFile, "application/pdf"
+	atts.bound = []domain.Attachment{att}
+
+	msgs := []*domain.Message{
+		{ChatID: access.ID, Seq: 1, DeletedAt: time.Now()},
+		{ChatID: access.ID, Seq: 2},
+	}
+	if err := svc.withAttachments(context.Background(), msgs); err != nil {
+		t.Fatalf("withAttachments() returned error: %v", err)
+	}
+
+	if len(msgs[0].Attachments) != 0 {
+		t.Errorf("deleted message got attachments")
+	}
+	if len(msgs[1].Attachments) != 1 {
+		t.Fatalf("message got %d attachments, want 1", len(msgs[1].Attachments))
+	}
+	got := msgs[1].Attachments[0]
+	if !strings.Contains(got.URL, att.StorageKey) || got.URLExpiresAt.IsZero() {
+		t.Errorf("attachment URL = %q, expires %v", got.URL, got.URLExpiresAt)
+	}
+	if !strings.Contains(got.URL, `attachment; filename="_____ 1.pdf"; filename*=UTF-8''%D0%9E%D1%82%D1%87%D1%91%D1%82%201.pdf`) {
+		t.Errorf("content disposition in URL = %q", got.URL)
+	}
+}
+
+// TestDeleteExpiredRemovesFiles - чистка удаляет и строки, и файлы.
+func TestDeleteExpiredRemovesFiles(t *testing.T) {
+	svc, _, atts, storage := mediaService(nil)
+	atts.expired = []string{"upload/a", "chat/b"}
+
+	deleted, err := svc.DeleteExpired(context.Background())
+	if err != nil {
+		t.Fatalf("DeleteExpired() returned error: %v", err)
+	}
+	if deleted != 2 || !slices.Equal(storage.removed, atts.expired) {
+		t.Errorf("deleted %d, removed %v", deleted, storage.removed)
+	}
+}
