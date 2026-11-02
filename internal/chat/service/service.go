@@ -3,19 +3,26 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"time"
 
+	"github.com/anton1ks96/mykct-api/internal/chat/domain"
 	"github.com/anton1ks96/mykct-api/internal/chat/repository"
+	"github.com/anton1ks96/mykct-api/internal/platform/config"
 	"github.com/anton1ks96/mykct-api/pkg/logger"
+	"github.com/google/uuid"
 )
 
 var log = logger.ComponentLogger("chat.service")
 
 // Service - юзкейсы чатов.
 type Service struct {
-	chats repository.ChatRepository
-	now   func() time.Time
+	chats    repository.ChatRepository
+	messages repository.MessageRepository
+	cfg      config.ChatConfig
+	now      func() time.Time
 
 	mu     sync.Mutex
 	synced map[string]syncState // Снимок, уже перенесённый этим процессом, по пользователю
@@ -27,11 +34,47 @@ type syncState struct {
 	hash     string
 }
 
-// NewService собирает сервис чатов из хранилищ.
-func NewService(chats repository.ChatRepository) *Service {
+// NewService собирает сервис чатов из хранилищ и настроек.
+func NewService(
+	chats repository.ChatRepository,
+	messages repository.MessageRepository,
+	cfg config.ChatConfig,
+) *Service {
 	return &Service{
-		chats:  chats,
-		now:    time.Now,
-		synced: make(map[string]syncState),
+		chats:    chats,
+		messages: messages,
+		cfg:      cfg,
+		now:      time.Now,
+		synced:   make(map[string]syncState),
+	}
+}
+
+// access возвращает чат, который пользователь видит: участник или
+// администратор. Чужой чат неотличим от несуществующего.
+func (s *Service) access(ctx context.Context, v *Viewer, chatID uuid.UUID) (*domain.Chat, error) {
+	acc, err := s.chats.FindAccess(ctx, chatID, v.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !acc.Member && !v.Admin {
+		return nil, domain.ErrChatNotFound
+	}
+
+	return &acc.Chat, nil
+}
+
+// logFailure пишет ожидаемые отказы клиенту в warn, а неожиданные - в error:
+// error-логи уезжают в Sentry, и чужому чату там не место.
+func logFailure(op *logger.LogOp, err error, msg string) {
+	switch {
+	case errors.Is(err, domain.ErrChatNotFound),
+		errors.Is(err, domain.ErrReadOnly),
+		errors.Is(err, domain.ErrNotAdmin),
+		errors.Is(err, domain.ErrMessageNotFound),
+		errors.Is(err, domain.ErrEmptyMessage),
+		errors.Is(err, domain.ErrMessageTooLong):
+		op.Warn().Err(err).Msg(msg)
+	default:
+		op.Failed(err).Msg(msg)
 	}
 }

@@ -51,6 +51,12 @@ type ChatSpec struct {
 	WritePolicy string
 }
 
+// ChatAccess - чат и то, состоит ли в нём пользователь.
+type ChatAccess struct {
+	Chat
+	Member bool
+}
+
 // ChatSummary - чат в списке пользователя: с отметкой прочтения и последним
 // неудалённым сообщением.
 type ChatSummary struct {

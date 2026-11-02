@@ -21,6 +21,13 @@ type Viewer struct {
 	TokenExpiresAt time.Time
 }
 
+// SendMessageInput - сообщение, которое прислал клиент.
+type SendMessageInput struct {
+	ChatID   uuid.UUID
+	ClientID uuid.UUID // Ключ идемпотентности: повтор отдаёт то же сообщение
+	Content  string
+}
+
 // ChatView - чат в списке пользователя.
 type ChatView struct {
 	ID          uuid.UUID

@@ -5,12 +5,15 @@ import (
 	"testing"
 
 	"github.com/anton1ks96/mykct-api/internal/chat/domain"
+	"github.com/anton1ks96/mykct-api/internal/platform/config"
+	"github.com/google/uuid"
 )
 
-// chatsStub считает обращения к синхронизации и запоминает последний снимок.
+// chatsStub считает обращения к синхронизации и отдаёт заданный чат.
 type chatsStub struct {
-	syncs int
-	last  *domain.MemberSync
+	syncs  int
+	last   *domain.MemberSync
+	access *domain.ChatAccess
 }
 
 func (s *chatsStub) SyncMembers(_ context.Context, sync *domain.MemberSync) (domain.SyncResult, error) {
@@ -27,11 +30,23 @@ func (s *chatsStub) ListAll(context.Context) ([]domain.ChatSummary, error) {
 	return nil, nil
 }
 
+func (s *chatsStub) FindAccess(context.Context, uuid.UUID, string) (*domain.ChatAccess, error) {
+	if s.access == nil {
+		return nil, domain.ErrChatNotFound
+	}
+	return s.access, nil
+}
+
+// newTestService собирает сервис на заглушках с пределом текста 10 символов.
+func newTestService(chats *chatsStub, messages *messagesStub) *Service {
+	return NewService(chats, messages, config.ChatConfig{Enabled: true, MessageMaxLength: 10})
+}
+
 // TestSyncMembersCachesSnapshot - тот же снимок второй раз в базу не идёт, а
 // изменившийся идёт.
 func TestSyncMembersCachesSnapshot(t *testing.T) {
 	repo := &chatsStub{}
-	svc := NewService(repo)
+	svc := newTestService(repo, &messagesStub{})
 	ctx := context.Background()
 
 	v := student()

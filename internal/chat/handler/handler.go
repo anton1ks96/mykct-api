@@ -3,27 +3,37 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/anton1ks96/mykct-api/internal/auth/authctx"
 	authdomain "github.com/anton1ks96/mykct-api/internal/auth/domain"
+	"github.com/anton1ks96/mykct-api/internal/chat/domain"
 	"github.com/anton1ks96/mykct-api/internal/chat/service"
 	"github.com/anton1ks96/mykct-api/internal/platform/router/middleware"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
-// Лимиты чтения по пользователю: список грузится на старте и при каждом выходе
-// приложения на передний план, история - при прокрутке.
+// Лимиты по пользователю, в минуту и всплеск. Список грузится на старте и при
+// каждом выходе приложения на передний план, история - при прокрутке.
 const (
-	readRate  = 60
-	readBurst = 20
+	readRate   = 60
+	readBurst  = 20
+	writeRate  = 30
+	writeBurst = 10
 )
+
+// maxBodyBytes - предел JSON-тела запроса: текст сообщения в 4096 символов
+// занимает до 16 КБ, остальное с большим запасом.
+const maxBodyBytes = 64 << 10
 
 // Handler обслуживает маршруты чатов.
 type Handler struct {
-	service     *service.Service
-	auth        gin.HandlerFunc // Middleware модуля auth, кладёт пользователя в контекст
-	rateLimiter *middleware.RateLimiter
-	enabled     bool // Выключенные чаты отвечают 503 на всех маршрутах
+	service          *service.Service
+	auth             gin.HandlerFunc // Middleware модуля auth, кладёт пользователя в контекст
+	rateLimiter      *middleware.RateLimiter
+	enabled          bool // Выключенные чаты отвечают 503 на всех маршрутах
+	messageMaxLength int  // Для текста ошибки о длинном сообщении
 }
 
 // NewHandler создаёт хендлер модуля чатов с middleware аутентификации.
@@ -32,16 +42,29 @@ func NewHandler(
 	auth gin.HandlerFunc,
 	rateLimiter *middleware.RateLimiter,
 	enabled bool,
+	messageMaxLength int,
 ) *Handler {
-	return &Handler{service: svc, auth: auth, rateLimiter: rateLimiter, enabled: enabled}
+	return &Handler{
+		service:          svc,
+		auth:             auth,
+		rateLimiter:      rateLimiter,
+		enabled:          enabled,
+		messageMaxLength: messageMaxLength,
+	}
 }
 
 // Init регистрирует маршруты модуля в группе /api/mykct/v1. Чаты личные:
 // пользователь и его группы берутся только из токена.
 func (h *Handler) Init(v1 *gin.RouterGroup) {
+	read := h.rateLimiter.Limit(readRate, readBurst)
+	write := h.rateLimiter.Limit(writeRate, writeBurst)
+
 	chats := v1.Group("/chats", middleware.FeatureGate(h.enabled, "Чаты временно отключены"), h.auth)
 	{
-		chats.GET("", h.rateLimiter.Limit(readRate, readBurst), h.listChats)
+		chats.GET("", read, h.listChats)
+		chats.GET("/:id/messages", read, h.listMessages)
+		chats.POST("/:id/messages", write, h.sendMessage)
+		chats.DELETE("/:id/messages/:seq", write, h.deleteMessage)
 	}
 }
 
@@ -49,11 +72,104 @@ func (h *Handler) Init(v1 *gin.RouterGroup) {
 func (h *Handler) listChats(c *gin.Context) {
 	chats, err := h.service.ListChats(c.Request.Context(), viewer(c))
 	if err != nil {
-		abortWithDomainError(c, err)
+		h.abortWithDomainError(c, err)
 		return
 	}
 
 	c.JSON(http.StatusOK, newChatsResponse(chats))
+}
+
+// listMessages отдаёт страницу истории чата.
+func (h *Handler) listMessages(c *gin.Context) {
+	chatID, ok := chatIDParam(c)
+	if !ok {
+		h.abortWithDomainError(c, domain.ErrChatNotFound)
+		return
+	}
+
+	var req messagesRequest
+	if err := c.ShouldBindQuery(&req); err != nil {
+		abortWithValidationError(c, &req, err)
+		return
+	}
+	if req.BeforeSeq > 0 && req.AfterSeq > 0 {
+		abortWithFieldError(c, "after_seq", "Нельзя вместе с before_seq")
+		return
+	}
+
+	page, err := h.service.ListMessages(c.Request.Context(), viewer(c), chatID, domain.MessageQuery{
+		BeforeSeq: req.BeforeSeq,
+		AfterSeq:  req.AfterSeq,
+		Limit:     req.Limit,
+	})
+	if err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, newMessagesResponse(page))
+}
+
+// sendMessage добавляет сообщение в чат; повтор с тем же client_id отдаёт его же.
+func (h *Handler) sendMessage(c *gin.Context) {
+	chatID, ok := chatIDParam(c)
+	if !ok {
+		h.abortWithDomainError(c, domain.ErrChatNotFound)
+		return
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+
+	var req sendMessageRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		abortWithValidationError(c, &req, err)
+		return
+	}
+	clientID, err := uuid.Parse(req.ClientID)
+	if err != nil {
+		abortWithFieldError(c, "client_id", "Ожидается UUID")
+		return
+	}
+
+	msg, err := h.service.SendMessage(c.Request.Context(), viewer(c), service.SendMessageInput{
+		ChatID:   chatID,
+		ClientID: clientID,
+		Content:  req.Content,
+	})
+	if err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, newMessageResponse(msg))
+}
+
+// deleteMessage помечает сообщение удалённым; только администратор.
+func (h *Handler) deleteMessage(c *gin.Context) {
+	chatID, ok := chatIDParam(c)
+	if !ok {
+		h.abortWithDomainError(c, domain.ErrChatNotFound)
+		return
+	}
+
+	seq, err := strconv.ParseInt(c.Param("seq"), 10, 64)
+	if err != nil || seq < 1 {
+		h.abortWithDomainError(c, domain.ErrMessageNotFound)
+		return
+	}
+
+	if err := h.service.DeleteMessage(c.Request.Context(), viewer(c), chatID, seq); err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	c.Status(http.StatusNoContent)
+}
+
+// chatIDParam разбирает id чата из пути. Кривой id - просто несуществующий чат.
+func chatIDParam(c *gin.Context) (uuid.UUID, bool) {
+	id, err := uuid.Parse(c.Param("id"))
+	return id, err == nil
 }
 
 // viewer переводит профиль из токена в пользователя сервиса чатов.

@@ -152,8 +152,10 @@ func main() {
 
 	// Модуль чатов
 	chatChats := chatpg.NewChatRepository(db)
-	chatSvc := chatservice.NewService(chatChats)
-	chatAPI := chathandler.NewHandler(chatSvc, authAPI.Auth(), rateLimiter, cfg.Chat.Enabled)
+	chatMessages := chatpg.NewMessageRepository(db)
+	chatSvc := chatservice.NewService(chatChats, chatMessages, cfg.Chat)
+	chatAPI := chathandler.NewHandler(chatSvc, authAPI.Auth(), rateLimiter, cfg.Chat.Enabled,
+		cfg.Chat.MessageMaxLength)
 
 	// Роутер и сервер
 	r := router.NewRouter(cfg, rateLimiter, authAPI, scheduleAPI, attendanceAPI, performanceAPI,

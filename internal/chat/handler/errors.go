@@ -1,19 +1,121 @@
 package handler
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
+	"reflect"
+	"strings"
 
+	"github.com/anton1ks96/mykct-api/internal/chat/domain"
 	"github.com/anton1ks96/mykct-api/internal/platform/httpapi"
 	"github.com/gin-gonic/gin"
+	"github.com/go-playground/validator/v10"
+)
+
+// Коды ошибок модуля чатов.
+const (
+	// CodeChatNotFound - чата нет или пользователь в нём не участник.
+	CodeChatNotFound = "CHAT_NOT_FOUND"
+	// CodeChatReadOnly - писать в чат может только администратор.
+	CodeChatReadOnly = "CHAT_READ_ONLY"
+	// CodeMessageNotFound - сообщения с таким номером в чате нет.
+	CodeMessageNotFound = "MESSAGE_NOT_FOUND"
 )
 
 // mapDomainError переводит доменную ошибку в статус и тело ответа. Наружу
 // уходит только описанный здесь текст: содержимое err не показываем.
-func mapDomainError(_ error) (int, httpapi.APIError) {
-	return http.StatusInternalServerError, httpapi.InternalError()
+func (h *Handler) mapDomainError(err error) (int, httpapi.APIError) {
+	switch {
+	case errors.Is(err, domain.ErrChatNotFound):
+		return http.StatusNotFound, httpapi.NewError(CodeChatNotFound,
+			"Чат не найден или вы в нём не состоите")
+	case errors.Is(err, domain.ErrReadOnly):
+		return http.StatusForbidden, httpapi.NewError(CodeChatReadOnly,
+			"В этом чате пишут только администраторы")
+	case errors.Is(err, domain.ErrNotAdmin):
+		return http.StatusForbidden, httpapi.NewError(httpapi.CodeForbidden,
+			"Удалять сообщения может только администратор")
+	case errors.Is(err, domain.ErrMessageNotFound):
+		return http.StatusNotFound, httpapi.NewError(CodeMessageNotFound,
+			"Сообщение не найдено")
+	case errors.Is(err, domain.ErrEmptyMessage):
+		return http.StatusBadRequest, fieldError("content", "Сообщение пустое")
+	case errors.Is(err, domain.ErrMessageTooLong):
+		return http.StatusBadRequest, fieldError("content",
+			fmt.Sprintf("Не длиннее %d символов", h.messageMaxLength))
+	default:
+		return http.StatusInternalServerError, httpapi.InternalError()
+	}
 }
 
 // abortWithDomainError отвечает ошибкой, разобранной по доменному типу.
-func abortWithDomainError(c *gin.Context, err error) {
-	c.AbortWithStatusJSON(mapDomainError(err))
+func (h *Handler) abortWithDomainError(c *gin.Context, err error) {
+	c.AbortWithStatusJSON(h.mapDomainError(err))
+}
+
+// fieldError - ошибка валидации одного поля.
+func fieldError(field, reason string) httpapi.APIError {
+	return httpapi.NewError(httpapi.CodeValidationError, "Проверьте правильность заполнения полей").
+		WithDetails(map[string]string{field: reason})
+}
+
+// abortWithFieldError отвечает ошибкой валидации одного поля.
+func abortWithFieldError(c *gin.Context, field, reason string) {
+	c.AbortWithStatusJSON(http.StatusBadRequest, fieldError(field, reason))
+}
+
+// abortWithValidationError отвечает разбором ошибок валидации по полям. Имена
+// полей - как их видит клиент, из тегов json и form запроса req.
+func abortWithValidationError(c *gin.Context, req any, err error) {
+	apiErr := httpapi.NewError(httpapi.CodeValidationError, "Проверьте правильность заполнения полей")
+
+	var validationErrs validator.ValidationErrors
+	var maxBytesErr *http.MaxBytesError
+	switch {
+	case errors.As(err, &validationErrs):
+		details := make(map[string]string, len(validationErrs))
+		for _, fieldErr := range validationErrs {
+			details[fieldName(req, fieldErr)] = validationMessage(fieldErr)
+		}
+		apiErr = apiErr.WithDetails(details)
+	case errors.As(err, &maxBytesErr):
+		apiErr = httpapi.NewError(httpapi.CodeValidationError, "Слишком большой запрос")
+	}
+
+	c.AbortWithStatusJSON(http.StatusBadRequest, apiErr)
+}
+
+// fieldName - имя поля из тега json или form; без тега - имя поля структуры.
+func fieldName(req any, fieldErr validator.FieldError) string {
+	t := reflect.TypeOf(req)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	if field, ok := t.FieldByName(fieldErr.StructField()); ok {
+		for _, key := range []string{"json", "form"} {
+			if name, _, _ := strings.Cut(field.Tag.Get(key), ","); name != "" && name != "-" {
+				return name
+			}
+		}
+	}
+
+	return strings.ToLower(fieldErr.Field())
+}
+
+// validationMessage - причина отказа по конкретному полю, на русском.
+func validationMessage(fieldErr validator.FieldError) string {
+	switch fieldErr.Tag() {
+	case "required":
+		return "Поле обязательно"
+	case "uuid":
+		return "Ожидается UUID"
+	case "min":
+		return "Не меньше " + fieldErr.Param()
+	case "max":
+		return "Не больше " + fieldErr.Param()
+	default:
+		return "Некорректное значение"
+	}
 }

@@ -276,6 +276,54 @@ func (r *ChatRepository) ListAll(ctx context.Context) ([]domain.ChatSummary, err
 	return summaries(rows), nil
 }
 
+// accessRow - чат и участие в нём пользователя.
+type accessRow struct {
+	ID            uuid.UUID    `db:"id"`
+	Kind          string       `db:"kind"`
+	ScopeKey      string       `db:"scope_key"`
+	Title         string       `db:"title"`
+	WritePolicy   string       `db:"write_policy"`
+	LastSeq       int64        `db:"last_seq"`
+	LastMessageAt sql.NullTime `db:"last_message_at"`
+	CreatedAt     time.Time    `db:"created_at"`
+	Member        bool         `db:"member"`
+}
+
+// FindAccess возвращает чат и участие в нём пользователя.
+func (r *ChatRepository) FindAccess(ctx context.Context, chatID uuid.UUID, userID string) (*domain.ChatAccess, error) {
+	op := logger.NewLogOp(ctx, log, "FindAccess")
+
+	query := `
+		SELECT c.id, c.kind, c.scope_key, c.title, c.write_policy, c.last_seq, c.last_message_at,
+			c.created_at, m.user_id IS NOT NULL AS member
+		FROM chats c
+		LEFT JOIN chat_members m ON m.chat_id = c.id AND m.user_id = $2
+		WHERE c.id = $1`
+
+	var row accessRow
+	if err := r.db.GetContext(ctx, &row, query, chatID, userID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ErrChatNotFound
+		}
+		op.Failed(err).Str("chat_id", chatID.String()).Msg("failed to find chat")
+		return nil, fmt.Errorf("failed to find chat: %w", err)
+	}
+
+	return &domain.ChatAccess{
+		Chat: domain.Chat{
+			ID:            row.ID,
+			Kind:          row.Kind,
+			ScopeKey:      row.ScopeKey,
+			Title:         row.Title,
+			WritePolicy:   row.WritePolicy,
+			LastSeq:       row.LastSeq,
+			LastMessageAt: row.LastMessageAt.Time,
+			CreatedAt:     row.CreatedAt,
+		},
+		Member: row.Member,
+	}, nil
+}
+
 // summaries переводит строки списка в доменные модели.
 func summaries(rows []summaryRow) []domain.ChatSummary {
 	result := make([]domain.ChatSummary, 0, len(rows))

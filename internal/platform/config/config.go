@@ -187,7 +187,8 @@ type (
 
 	// ChatConfig содержит настройки чатов.
 	ChatConfig struct {
-		Enabled bool // Включены ли чаты: выключенные отвечают 503
+		Enabled          bool // Включены ли чаты: выключенные отвечают 503
+		MessageMaxLength int  // Предел текста сообщения в символах
 	}
 )
 
@@ -460,6 +461,10 @@ func setFromEnv(cfg *Config) error {
 
 	// Чаты. По умолчанию выключены: им нужно хранилище вложений
 	cfg.Chat.Enabled = getEnvAsBool("CHATS_ENABLED", false)
+	cfg.Chat.MessageMaxLength = getEnvAsInt("CHAT_MESSAGE_MAX_LENGTH", 4096)
+	if cfg.Chat.MessageMaxLength < 1 {
+		return fmt.Errorf("CHAT_MESSAGE_MAX_LENGTH must be positive")
+	}
 
 	return nil
 }

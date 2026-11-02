@@ -22,3 +22,17 @@ type Message struct {
 func (m *Message) Deleted() bool {
 	return !m.DeletedAt.IsZero()
 }
+
+// MessageQuery - страница истории: последняя, старее BeforeSeq или новее
+// AfterSeq. Нулевые границы не заданы.
+type MessageQuery struct {
+	BeforeSeq int64
+	AfterSeq  int64
+	Limit     int
+}
+
+// MessagePage - страница истории по возрастанию seq.
+type MessagePage struct {
+	Messages []Message
+	HasMore  bool // Есть ли ещё в запрошенную сторону
+}

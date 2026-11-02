@@ -7,6 +7,22 @@ import (
 	"github.com/anton1ks96/mykct-api/internal/chat/service"
 )
 
+// messagesRequest - страница истории из query-строки.
+type messagesRequest struct {
+	BeforeSeq int64 `form:"before_seq" binding:"omitempty,min=1"`
+	AfterSeq  int64 `form:"after_seq" binding:"omitempty,min=1"`
+	Limit     int   `form:"limit" binding:"omitempty,min=1,max=100"`
+}
+
+// sendMessageRequest - сообщение от клиента. Длина текста в символах
+// проверяется сервисом, здесь - только грубый предел в байтах. client_id
+// разбирается uuid.Parse: тег uuid валидатора не пускает верхний регистр, а
+// iOS шлёт именно его.
+type sendMessageRequest struct {
+	ClientID string `json:"client_id" binding:"required"`
+	Content  string `json:"content" binding:"max=65536"`
+}
+
 // senderResponse - отправитель сообщения.
 type senderResponse struct {
 	ID   string `json:"id"`   // Логин
@@ -61,6 +77,40 @@ func newChatsResponse(chats []service.ChatView) chatsResponse {
 		}
 
 		resp.Chats = append(resp.Chats, item)
+	}
+
+	return resp
+}
+
+// tombstoneResponse - удалённое сообщение в истории: по нему клиент видит, что
+// дыра в seq - удаление, а не потеря.
+type tombstoneResponse struct {
+	ChatID  string `json:"chat_id"`
+	Seq     int64  `json:"seq"`
+	Deleted bool   `json:"deleted"`
+}
+
+// messagesResponse - страница истории по возрастанию seq. Элемент - сообщение
+// или надгробие.
+type messagesResponse struct {
+	Messages []any `json:"messages"`
+	HasMore  bool  `json:"has_more"`
+}
+
+// newMessagesResponse переводит страницу истории в ответ.
+func newMessagesResponse(page *domain.MessagePage) messagesResponse {
+	resp := messagesResponse{Messages: make([]any, 0, len(page.Messages)), HasMore: page.HasMore}
+	for i := range page.Messages {
+		msg := &page.Messages[i]
+		if msg.Deleted() {
+			resp.Messages = append(resp.Messages, tombstoneResponse{
+				ChatID:  msg.ChatID.String(),
+				Seq:     msg.Seq,
+				Deleted: true,
+			})
+			continue
+		}
+		resp.Messages = append(resp.Messages, newMessageResponse(msg))
 	}
 
 	return resp
