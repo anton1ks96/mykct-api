@@ -15,6 +15,9 @@ import (
 
 var rateLimitLog = logger.ComponentLogger("middleware.ratelimit")
 
+// identityKey - ключ gin-контекста с идентичностью клиента для лимитов эндпоинтов.
+const identityKey = "ratelimit.identity"
+
 // visitor - лимитер одного ключа, его окно и время последнего обращения.
 type visitor struct {
 	limiter  *rate.Limiter
@@ -113,7 +116,8 @@ func (rl *RateLimiter) LimitByIP() gin.HandlerFunc {
 	}
 }
 
-// Limit - лимит на конкретном эндпоинте: ключ включает путь запроса.
+// Limit - лимит на конкретном эндпоинте: ключ включает шаблон маршрута, а не путь
+// запроса, иначе у каждого /chats/:id был бы свой бакет.
 func (rl *RateLimiter) Limit(rateN, burst int) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !rl.enabled {
@@ -123,7 +127,12 @@ func (rl *RateLimiter) Limit(rateN, burst int) gin.HandlerFunc {
 
 		identifier := clientIdentifier(c)
 
-		limiter := rl.getVisitor("rl:"+c.Request.URL.Path+":"+identifier, rateN, burst)
+		route := c.FullPath()
+		if route == "" {
+			route = c.Request.URL.Path
+		}
+
+		limiter := rl.getVisitor("rl:"+route+":"+identifier, rateN, burst)
 
 		if retryAfter, ok := rl.allow(c, limiter); !ok {
 			rateLimitLog.Warn().
@@ -143,10 +152,19 @@ func (rl *RateLimiter) Limit(rateN, burst int) gin.HandlerFunc {
 	}
 }
 
-// clientIdentifier - ключ клиента для лимитов.
-// С появлением аутентификации возвращать здесь ID пользователя, если он есть.
+// SetIdentity задаёт ключ клиента для лимитов эндпоинтов вместо IP: колледж
+// выходит в сеть с одного адреса. Вызывается middleware аутентификации.
+func SetIdentity(c *gin.Context, identity string) {
+	c.Set(identityKey, identity)
+}
+
+// clientIdentifier - ключ клиента для лимитов: идентичность из SetIdentity, если
+// маршрут за аутентификацией, иначе IP.
 func clientIdentifier(c *gin.Context) string {
-	return c.ClientIP()
+	if identity := c.GetString(identityKey); identity != "" {
+		return identity
+	}
+	return "ip:" + c.ClientIP()
 }
 
 // getVisitor возвращает лимитер ключа, создавая его при первом обращении.

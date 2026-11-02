@@ -6,6 +6,7 @@ import (
 
 	"github.com/anton1ks96/mykct-api/internal/auth/authctx"
 	"github.com/anton1ks96/mykct-api/internal/platform/httpapi"
+	"github.com/anton1ks96/mykct-api/internal/platform/router/middleware"
 	"github.com/gin-gonic/gin"
 )
 
@@ -33,6 +34,7 @@ func (h *Handler) Auth() gin.HandlerFunc {
 		}
 
 		authctx.Set(c, user)
+		middleware.SetIdentity(c, "user:"+user.ID)
 
 		c.Next()
 	}
