@@ -47,6 +47,7 @@ type (
 		Attendance  AttendanceConfig
 		Performance PerformanceConfig
 		Push        PushConfig
+		Chat        ChatConfig
 	}
 
 	// ServiceConfig содержит общие настройки сервиса.
@@ -182,6 +183,11 @@ type (
 		Enabled       bool          // Включена ли успеваемость: выключенная отвечает 503
 		PortalURL     string        // Базовый адрес портала: https://students.it-college.ru
 		PortalTimeout time.Duration // Таймаут запроса к порталу
+	}
+
+	// ChatConfig содержит настройки чатов.
+	ChatConfig struct {
+		Enabled bool // Включены ли чаты: выключенные отвечают 503
 	}
 )
 
@@ -451,6 +457,9 @@ func setFromEnv(cfg *Config) error {
 
 	// Push-уведомления (опционально: без ключа устройства копятся, но рассылки нет)
 	cfg.Push.CredentialsPath = os.Getenv("FCM_CREDENTIALS_PATH")
+
+	// Чаты. По умолчанию выключены: им нужно хранилище вложений
+	cfg.Chat.Enabled = getEnvAsBool("CHATS_ENABLED", false)
 
 	return nil
 }

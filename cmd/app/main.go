@@ -19,6 +19,9 @@ import (
 	authldap "github.com/anton1ks96/mykct-api/internal/auth/repository/ldap"
 	authpg "github.com/anton1ks96/mykct-api/internal/auth/repository/postgres"
 	authservice "github.com/anton1ks96/mykct-api/internal/auth/service"
+	chathandler "github.com/anton1ks96/mykct-api/internal/chat/handler"
+	chatpg "github.com/anton1ks96/mykct-api/internal/chat/repository/postgres"
+	chatservice "github.com/anton1ks96/mykct-api/internal/chat/service"
 	notificationhandler "github.com/anton1ks96/mykct-api/internal/notification/handler"
 	notificationpg "github.com/anton1ks96/mykct-api/internal/notification/repository/postgres"
 	notificationservice "github.com/anton1ks96/mykct-api/internal/notification/service"
@@ -147,9 +150,14 @@ func main() {
 	performanceSvc := performanceservice.NewService(performancePortal)
 	performanceAPI := performancehandler.NewHandler(performanceSvc, authAPI.Auth(), cfg.Performance.Enabled)
 
+	// Модуль чатов
+	chatChats := chatpg.NewChatRepository(db)
+	chatSvc := chatservice.NewService(chatChats)
+	chatAPI := chathandler.NewHandler(chatSvc, authAPI.Auth(), rateLimiter, cfg.Chat.Enabled)
+
 	// Роутер и сервер
 	r := router.NewRouter(cfg, rateLimiter, authAPI, scheduleAPI, attendanceAPI, performanceAPI,
-		notificationAPI)
+		notificationAPI, chatAPI)
 
 	engine, err := r.InitRoutes()
 	if err != nil {

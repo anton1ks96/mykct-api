@@ -1,0 +1,63 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/anton1ks96/mykct-api/internal/chat/domain"
+	"github.com/anton1ks96/mykct-api/pkg/logger"
+)
+
+// ListChats возвращает чаты пользователя, предварительно сверив их состав со
+// снимком групп. Администратору - все чаты.
+func (s *Service) ListChats(ctx context.Context, v *Viewer) ([]ChatView, error) {
+	op := logger.NewLogOp(ctx, log, "ListChats")
+
+	// Сбой сверки не повод оставлять без списка: состав поправит следующий запрос
+	if err := s.syncMembers(ctx, v); err != nil {
+		op.Failed(err).Str("user_id", v.ID).Msg("failed to sync chat members")
+	}
+
+	var (
+		summaries []domain.ChatSummary
+		err       error
+	)
+	if v.Admin {
+		summaries, err = s.chats.ListAll(ctx)
+	} else {
+		summaries, err = s.chats.ListByMember(ctx, v.ID)
+	}
+	if err != nil {
+		op.Failed(err).Str("user_id", v.ID).Msg("failed to list chats")
+		return nil, fmt.Errorf("failed to list chats: %w", err)
+	}
+
+	now := s.now()
+	views := make([]ChatView, 0, len(summaries))
+	for i := range summaries {
+		views = append(views, newChatView(&summaries[i], v, now))
+	}
+
+	op.Debug().Str("user_id", v.ID).Int("chats", len(views)).Msg("chats listed")
+
+	return views, nil
+}
+
+// newChatView собирает чат для выдачи пользователю.
+func newChatView(summary *domain.ChatSummary, v *Viewer, now time.Time) ChatView {
+	return ChatView{
+		ID:          summary.ID,
+		Kind:        summary.Kind,
+		Title:       chatTitle(&summary.Chat, now),
+		LastSeq:     summary.LastSeq,
+		CanWrite:    canWrite(&summary.Chat, v),
+		UnreadCount: max(summary.LastSeq-summary.LastReadSeq, 0),
+		LastMessage: summary.LastMessage,
+	}
+}
+
+// canWrite - может ли пользователь писать в чат. Участие проверяется до неё.
+func canWrite(chat *domain.Chat, v *Viewer) bool {
+	return v.Admin || chat.WritePolicy == domain.WriteMembers
+}
