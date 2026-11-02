@@ -17,6 +17,7 @@ type chatsStub struct {
 	last    *domain.MemberSync
 	access  *domain.ChatAccess
 	members []string
+	read    int64 // Отметка прочтения пользователя
 }
 
 func (s *chatsStub) SyncMembers(_ context.Context, sync *domain.MemberSync) (domain.SyncResult, error) {
@@ -42,6 +43,22 @@ func (s *chatsStub) FindAccess(context.Context, uuid.UUID, string) (*domain.Chat
 
 func (s *chatsStub) MemberIDs(context.Context, uuid.UUID) ([]string, error) {
 	return s.members, nil
+}
+
+func (s *chatsStub) Members(context.Context, uuid.UUID) ([]domain.Member, error) {
+	members := make([]domain.Member, 0, len(s.members))
+	for _, id := range s.members {
+		members = append(members, domain.Member{UserID: id, UserName: "Студент " + id, UserRole: "student"})
+	}
+	return members, nil
+}
+
+func (s *chatsStub) MarkRead(_ context.Context, _ uuid.UUID, _ string, seq int64) (int64, bool, error) {
+	if seq <= s.read {
+		return 0, false, nil
+	}
+	s.read = seq
+	return seq, true, nil
 }
 
 func (s *chatsStub) Cursors(context.Context, string, bool) ([]domain.ChatCursor, error) {

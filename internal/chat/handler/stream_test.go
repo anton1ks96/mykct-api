@@ -48,6 +48,14 @@ func (s *streamChats) MemberIDs(context.Context, uuid.UUID) ([]string, error) {
 	return nil, nil
 }
 
+func (s *streamChats) Members(context.Context, uuid.UUID) ([]domain.Member, error) {
+	return nil, nil
+}
+
+func (s *streamChats) MarkRead(context.Context, uuid.UUID, string, int64) (int64, bool, error) {
+	return 0, false, nil
+}
+
 func (s *streamChats) Cursors(context.Context, string, bool) ([]domain.ChatCursor, error) {
 	return []domain.ChatCursor{{ChatID: s.chat, LastSeq: 0}}, nil
 }

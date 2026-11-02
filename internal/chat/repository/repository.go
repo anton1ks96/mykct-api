@@ -27,6 +27,11 @@ type ChatRepository interface {
 	Cursors(ctx context.Context, userID string, all bool) ([]domain.ChatCursor, error)
 	// MemberIDs возвращает логины участников чата.
 	MemberIDs(ctx context.Context, chatID uuid.UUID) ([]string, error)
+	// Members возвращает участников чата по имени.
+	Members(ctx context.Context, chatID uuid.UUID) ([]domain.Member, error)
+	// MarkRead сдвигает отметку прочтения участника вперёд, не дальше
+	// последнего сообщения. Возвращает новую отметку; false - не сдвинулась.
+	MarkRead(ctx context.Context, chatID uuid.UUID, userID string, seq int64) (int64, bool, error)
 }
 
 // MessageRepository - сообщения чатов.

@@ -67,6 +67,32 @@ type attachmentResponse struct {
 	URLExpiresAt string  `json:"url_expires_at"`
 }
 
+// readRequest - до какого сообщения чат прочитан.
+type readRequest struct {
+	Seq int64 `json:"seq" binding:"min=1"`
+}
+
+// memberResponse - участник чата.
+type memberResponse struct {
+	ID   string `json:"id"`   // Логин
+	Name string `json:"name"` // ФИО
+	Role string `json:"role"` // student, teacher, admin
+}
+
+// membersResponse - участники чата по имени.
+type membersResponse struct {
+	Members []memberResponse `json:"members"`
+}
+
+// newMembersResponse переводит участников в ответ.
+func newMembersResponse(members []domain.Member) membersResponse {
+	resp := membersResponse{Members: make([]memberResponse, 0, len(members))}
+	for _, m := range members {
+		resp.Members = append(resp.Members, memberResponse{ID: m.UserID, Name: m.UserName, Role: m.UserRole})
+	}
+	return resp
+}
+
 // senderResponse - отправитель сообщения.
 type senderResponse struct {
 	ID   string `json:"id"`   // Логин

@@ -57,6 +57,13 @@ type ChatAccess struct {
 	Member bool
 }
 
+// Member - участник чата для списка участников.
+type Member struct {
+	UserID   string // Логин
+	UserName string // ФИО из снимка
+	UserRole string // student, teacher, admin
+}
+
 // ChatSummary - чат в списке пользователя: с отметкой прочтения и последним
 // неудалённым сообщением.
 type ChatSummary struct {

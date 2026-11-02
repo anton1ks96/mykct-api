@@ -372,6 +372,59 @@ func (r *ChatRepository) MemberIDs(ctx context.Context, chatID uuid.UUID) ([]str
 	return ids, nil
 }
 
+// memberRow - участник в списке участников.
+type memberRow struct {
+	UserID   string `db:"user_id"`
+	UserName string `db:"user_name"`
+	UserRole string `db:"user_role"`
+}
+
+// Members возвращает участников чата по имени.
+func (r *ChatRepository) Members(ctx context.Context, chatID uuid.UUID) ([]domain.Member, error) {
+	var rows []memberRow
+	err := r.db.SelectContext(ctx, &rows, `
+		SELECT user_id, user_name, user_role
+		FROM chat_members
+		WHERE chat_id = $1
+		ORDER BY user_name, user_id`, chatID)
+	if err != nil {
+		logger.NewLogOp(ctx, log, "Members").Failed(err).Str("chat_id", chatID.String()).
+			Msg("failed to list chat members")
+		return nil, fmt.Errorf("failed to list chat members: %w", err)
+	}
+
+	members := make([]domain.Member, 0, len(rows))
+	for _, row := range rows {
+		members = append(members, domain.Member{UserID: row.UserID, UserName: row.UserName, UserRole: row.UserRole})
+	}
+
+	return members, nil
+}
+
+// MarkRead сдвигает отметку прочтения участника вперёд одним запросом:
+// только растёт и не уходит за последнее сообщение, иначе непрочитанные
+// стали бы отрицательными.
+func (r *ChatRepository) MarkRead(ctx context.Context, chatID uuid.UUID, userID string, seq int64) (int64, bool, error) {
+	var read int64
+	err := r.db.GetContext(ctx, &read, `
+		UPDATE chat_members m
+		SET last_read_seq = LEAST($3, c.last_seq)
+		FROM chats c
+		WHERE c.id = m.chat_id AND m.chat_id = $1 AND m.user_id = $2
+			AND m.last_read_seq < LEAST($3, c.last_seq)
+		RETURNING m.last_read_seq`, chatID, userID, seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		logger.NewLogOp(ctx, log, "MarkRead").Failed(err).Str("chat_id", chatID.String()).
+			Msg("failed to mark chat read")
+		return 0, false, fmt.Errorf("failed to mark chat read: %w", err)
+	}
+
+	return read, true, nil
+}
+
 // summaries переводит строки списка в доменные модели.
 func summaries(rows []summaryRow) []domain.ChatSummary {
 	result := make([]domain.ChatSummary, 0, len(rows))

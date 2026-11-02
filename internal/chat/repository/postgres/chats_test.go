@@ -274,3 +274,45 @@ func TestListLastMessage(t *testing.T) {
 		t.Errorf("ListAll() = %+v, want 2 chats read up to last_seq", all)
 	}
 }
+
+// TestMarkReadOnlyGrows - отметка прочтения только растёт и не уходит за
+// последнее сообщение, у не участника не появляется.
+func TestMarkReadOnlyGrows(t *testing.T) {
+	repo, db := newChatRepo(t)
+	ctx := context.Background()
+
+	if _, err := repo.SyncMembers(ctx, memberSync("a", time.Now(), spec(domain.KindGroup, "group:ИТ25-11"))); err != nil {
+		t.Fatalf("SyncMembers() returned error: %v", err)
+	}
+	var chatID uuid.UUID
+	if err := db.Get(&chatID, `SELECT id FROM chats`); err != nil {
+		t.Fatalf("find chat: %v", err)
+	}
+	db.MustExec(`UPDATE chats SET last_seq = 5`)
+
+	for _, tc := range []struct {
+		user  string
+		seq   int64
+		read  int64
+		moved bool
+	}{
+		{"a", 3, 3, true},
+		{"a", 2, 0, false},
+		{"a", 10, 5, true},
+		{"a", 5, 0, false},
+		{"stranger", 4, 0, false},
+	} {
+		read, moved, err := repo.MarkRead(ctx, chatID, tc.user, tc.seq)
+		if err != nil {
+			t.Fatalf("MarkRead(%s, %d) returned error: %v", tc.user, tc.seq, err)
+		}
+		if read != tc.read || moved != tc.moved {
+			t.Errorf("MarkRead(%s, %d) = %d %v, want %d %v", tc.user, tc.seq, read, moved, tc.read, tc.moved)
+		}
+	}
+
+	members, err := repo.Members(ctx, chatID)
+	if err != nil || len(members) != 1 || members[0].UserID != "a" || members[0].UserName != "Студент a" {
+		t.Errorf("Members() = %+v, %v", members, err)
+	}
+}

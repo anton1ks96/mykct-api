@@ -78,6 +78,8 @@ func (h *Handler) Init(v1 *gin.RouterGroup) {
 		chats.POST("/:id/messages", write, h.sendMessage)
 		chats.DELETE("/:id/messages/:seq", write, h.deleteMessage)
 		chats.POST("/:id/attachments", h.rateLimiter.Limit(uploadRate, uploadBurst), h.createAttachment)
+		chats.POST("/:id/read", read, h.markRead)
+		chats.GET("/:id/members", read, h.listMembers)
 	}
 }
 
@@ -221,6 +223,47 @@ func (h *Handler) createAttachment(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, newAttachmentCreatedResponse(upload))
+}
+
+// markRead отмечает чат прочитанным до seq.
+func (h *Handler) markRead(c *gin.Context) {
+	chatID, ok := chatIDParam(c)
+	if !ok {
+		h.abortWithDomainError(c, domain.ErrChatNotFound)
+		return
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+
+	var req readRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		abortWithValidationError(c, &req, err)
+		return
+	}
+
+	if err := h.service.MarkRead(c.Request.Context(), viewer(c), chatID, req.Seq); err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	c.Status(http.StatusNoContent)
+}
+
+// listMembers отдаёт участников чата.
+func (h *Handler) listMembers(c *gin.Context) {
+	chatID, ok := chatIDParam(c)
+	if !ok {
+		h.abortWithDomainError(c, domain.ErrChatNotFound)
+		return
+	}
+
+	members, err := h.service.ListMembers(c.Request.Context(), viewer(c), chatID)
+	if err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, newMembersResponse(members))
 }
 
 // parseAttachmentIDs разбирает id вложений в любом регистре; повтор - ошибка.
