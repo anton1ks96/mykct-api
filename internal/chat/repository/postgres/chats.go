@@ -360,6 +360,18 @@ func (r *ChatRepository) Cursors(ctx context.Context, userID string, all bool) (
 	return cursors, nil
 }
 
+// MemberIDs возвращает логины участников чата.
+func (r *ChatRepository) MemberIDs(ctx context.Context, chatID uuid.UUID) ([]string, error) {
+	var ids []string
+	if err := r.db.SelectContext(ctx, &ids, `SELECT user_id FROM chat_members WHERE chat_id = $1`, chatID); err != nil {
+		logger.NewLogOp(ctx, log, "MemberIDs").Failed(err).Str("chat_id", chatID.String()).
+			Msg("failed to list chat members")
+		return nil, fmt.Errorf("failed to list chat members: %w", err)
+	}
+
+	return ids, nil
+}
+
 // summaries переводит строки списка в доменные модели.
 func summaries(rows []summaryRow) []domain.ChatSummary {
 	result := make([]domain.ChatSummary, 0, len(rows))

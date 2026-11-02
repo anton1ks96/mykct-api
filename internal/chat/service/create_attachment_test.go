@@ -98,7 +98,7 @@ func (s *storageStub) Remove(_ context.Context, keys []string) error {
 // mediaService собирает сервис с заглушками вложений и чатом группы.
 func mediaService(access *domain.ChatAccess) (*Service, *messagesStub, *attachmentsStub, *storageStub) {
 	messages, atts, storage := &messagesStub{}, &attachmentsStub{}, &storageStub{}
-	svc := NewService(&chatsStub{access: access}, messages, atts, storage, hub.New(8, 5), testConfig)
+	svc := NewService(&chatsStub{access: access}, messages, atts, storage, hub.New(8, 5), nil, testConfig)
 	return svc, messages, atts, storage
 }
 

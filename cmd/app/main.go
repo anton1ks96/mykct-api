@@ -190,7 +190,13 @@ func main() {
 	chatMessages := chatpg.NewMessageRepository(db)
 	chatAttachments := chatpg.NewAttachmentRepository(db)
 	chatEvents := chathub.New(chatStreamBuffer, cfg.Chat.StreamsPerUser)
-	chatSvc := chatservice.NewService(chatChats, chatMessages, chatAttachments, chatStorage, chatEvents, cfg.Chat)
+	// Как у расписания: интерфейс заполняется только живой рассылкой
+	var chatNotifier chatservice.Notifier
+	if fcmClient != nil {
+		chatNotifier = notificationSvc
+	}
+	chatSvc := chatservice.NewService(chatChats, chatMessages, chatAttachments, chatStorage, chatEvents,
+		chatNotifier, cfg.Chat)
 	chatAPI := chathandler.NewHandler(chatSvc, authAPI.Auth(), rateLimiter, cfg.Chat,
 		chathandler.StreamOptions{
 			PingInterval: chatStreamPing,
@@ -221,6 +227,14 @@ func main() {
 		defer workers.Done()
 		postgres.RunCleanup(workerCtx, cfg.Postgres.CleanupInterval, cleaners...)
 	}()
+
+	if cfg.Chat.Enabled && chatNotifier != nil {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			chatSvc.RunPushDispatcher(workerCtx)
+		}()
+	}
 
 	// Воркеры гаснут вместе с фичей: ходить на портал ради выключенного незачем
 	if cfg.Schedule.Enabled && cfg.Schedule.Watch.Enabled {

@@ -44,6 +44,10 @@ func (s *streamChats) FindAccess(context.Context, uuid.UUID, string) (*domain.Ch
 	}, nil
 }
 
+func (s *streamChats) MemberIDs(context.Context, uuid.UUID) ([]string, error) {
+	return nil, nil
+}
+
 func (s *streamChats) Cursors(context.Context, string, bool) ([]domain.ChatCursor, error) {
 	return []domain.ChatCursor{{ChatID: s.chat, LastSeq: 0}}, nil
 }
@@ -99,7 +103,7 @@ func streamServer(t *testing.T, tokenTTL time.Duration) (*httptest.Server, *serv
 
 	chatID := uuid.New()
 	cfg := config.ChatConfig{Enabled: true, MessageMaxLength: 100, StreamsPerUser: 5}
-	svc := service.NewService(&streamChats{chat: chatID}, &streamMessages{}, streamAttachments{}, nil, hub.New(8, 5), cfg)
+	svc := service.NewService(&streamChats{chat: chatID}, &streamMessages{}, streamAttachments{}, nil, hub.New(8, 5), nil, cfg)
 
 	auth := func(c *gin.Context) {
 		authctx.Set(c, &authdomain.UserExtended{

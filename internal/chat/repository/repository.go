@@ -25,6 +25,8 @@ type ChatRepository interface {
 	// Cursors возвращает последние номера чатов пользователя; all - всех чатов,
 	// для администратора.
 	Cursors(ctx context.Context, userID string, all bool) ([]domain.ChatCursor, error)
+	// MemberIDs возвращает логины участников чата.
+	MemberIDs(ctx context.Context, chatID uuid.UUID) ([]string, error)
 }
 
 // MessageRepository - сообщения чатов.

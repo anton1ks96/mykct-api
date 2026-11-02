@@ -13,9 +13,10 @@ import (
 
 // chatsStub считает обращения к синхронизации и отдаёт заданный чат.
 type chatsStub struct {
-	syncs  int
-	last   *domain.MemberSync
-	access *domain.ChatAccess
+	syncs   int
+	last    *domain.MemberSync
+	access  *domain.ChatAccess
+	members []string
 }
 
 func (s *chatsStub) SyncMembers(_ context.Context, sync *domain.MemberSync) (domain.SyncResult, error) {
@@ -39,6 +40,10 @@ func (s *chatsStub) FindAccess(context.Context, uuid.UUID, string) (*domain.Chat
 	return s.access, nil
 }
 
+func (s *chatsStub) MemberIDs(context.Context, uuid.UUID) ([]string, error) {
+	return s.members, nil
+}
+
 func (s *chatsStub) Cursors(context.Context, string, bool) ([]domain.ChatCursor, error) {
 	if s.access == nil {
 		return nil, nil
@@ -59,7 +64,7 @@ var testConfig = config.ChatConfig{
 
 // newTestService собирает сервис на заглушках без вложений.
 func newTestService(chats *chatsStub, messages *messagesStub) *Service {
-	return NewService(chats, messages, &attachmentsStub{}, &storageStub{}, hub.New(8, 5), testConfig)
+	return NewService(chats, messages, &attachmentsStub{}, &storageStub{}, hub.New(8, 5), nil, testConfig)
 }
 
 // TestSyncMembersCachesSnapshot - тот же снимок второй раз в базу не идёт, а

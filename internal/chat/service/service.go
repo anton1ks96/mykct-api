@@ -25,6 +25,8 @@ type Service struct {
 	attachments repository.AttachmentRepository
 	storage     repository.Storage // Файлы вложений; nil, пока чаты выключены
 	events      *hub.Hub           // Раздача событий открытым потокам этого инстанса
+	notifier    Notifier           // nil - рассылки нет: не задан ключ Firebase
+	pushes      chan pushJob       // Очередь уведомлений для RunPushDispatcher
 	cfg         config.ChatConfig
 	now         func() time.Time
 
@@ -38,13 +40,15 @@ type syncState struct {
 	hash     string
 }
 
-// NewService собирает сервис чатов из хранилищ, хаба событий и настроек.
+// NewService собирает сервис чатов из хранилищ, хаба событий, рассылки и
+// настроек. notifier может быть nil: тогда уведомлений о сообщениях нет.
 func NewService(
 	chats repository.ChatRepository,
 	messages repository.MessageRepository,
 	attachments repository.AttachmentRepository,
 	storage repository.Storage,
 	events *hub.Hub,
+	notifier Notifier,
 	cfg config.ChatConfig,
 ) *Service {
 	return &Service{
@@ -53,6 +57,8 @@ func NewService(
 		attachments: attachments,
 		storage:     storage,
 		events:      events,
+		notifier:    notifier,
+		pushes:      make(chan pushJob, pushQueueSize),
 		cfg:         cfg,
 		now:         time.Now,
 		synced:      make(map[string]syncState),
