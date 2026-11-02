@@ -1,6 +1,8 @@
 // Package domain содержит доменные модели и ошибки модуля аутентификации.
 package domain
 
+import "time"
+
 // Роли пользователей, выводятся из групп и расположения записи в каталоге.
 const (
 	// RoleStudent - студент колледжа.
@@ -35,6 +37,8 @@ type UserExtended struct {
 	Profile       string
 	Subgroup      string
 	EnglishGroup  string
+	GroupsAt      time.Time // Когда группы сняты с каталога (вход); нулевое - неизвестно
+	ExpiresAt     time.Time // Срок access-токена, из которого восстановлен профиль
 }
 
 // NewUserExtended собирает профиль из учётной записи и её учебных групп.

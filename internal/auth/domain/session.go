@@ -17,7 +17,8 @@ type RefreshSession struct {
 	CreatedAt     time.Time
 }
 
-// User восстанавливает профиль пользователя из снимка в сессии.
+// User восстанавливает профиль пользователя из снимка в сессии. Снимок сделан
+// при входе, ротация его не трогает, поэтому время групп - время создания сессии.
 func (s *RefreshSession) User() *UserExtended {
 	return &UserExtended{
 		ID:            s.UserID,
@@ -27,5 +28,6 @@ func (s *RefreshSession) User() *UserExtended {
 		Profile:       s.Profile,
 		Subgroup:      s.Subgroup,
 		EnglishGroup:  s.EnglishGroup,
+		GroupsAt:      s.CreatedAt,
 	}
 }

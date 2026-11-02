@@ -25,6 +25,11 @@ func (s *Service) SignIn(ctx context.Context, input SignInInput) (*SignInOutput,
 		return nil, err
 	}
 
+	// Одно время на снимок групп в токене и создание сессии: из сессии оно же
+	// попадёт во все следующие access-токены
+	now := time.Now()
+	user.GroupsAt = now
+
 	// 2. Выпуск пары токенов
 	accessToken, err := s.tokens.newAccessToken(user)
 	if err != nil {
@@ -39,7 +44,6 @@ func (s *Service) SignIn(ctx context.Context, input SignInInput) (*SignInOutput,
 	}
 
 	// 3. Сессия хранит снимок профиля, чтобы refresh и access не ходили в каталог
-	now := time.Now()
 	session := &domain.RefreshSession{
 		TokenHash:     hashToken(refreshToken),
 		UserID:        user.ID,

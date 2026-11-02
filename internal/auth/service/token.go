@@ -56,6 +56,10 @@ func (m *tokenManager) newAccessToken(user *domain.UserExtended) (string, error)
 	if user.EnglishGroup != "" {
 		claims["english_group"] = user.EnglishGroup
 	}
+	// По времени снимка модули решают, к какому учебному году относятся группы
+	if !user.GroupsAt.IsZero() {
+		claims["groups_at"] = user.GroupsAt.Unix()
+	}
 
 	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.signingKey)
 	if err != nil {
@@ -92,6 +96,18 @@ func (m *tokenManager) parseAccessToken(token string) (*domain.UserExtended, err
 	subgroup, _ := claims["subgroup"].(string)
 	englishGroup, _ := claims["english_group"].(string)
 
+	// Числа в MapClaims приходят float64. Токены, выпущенные до появления claim,
+	// его не несут - время снимка остаётся нулевым
+	var groupsAt time.Time
+	if raw, ok := claims["groups_at"].(float64); ok && raw > 0 {
+		groupsAt = time.Unix(int64(raw), 0)
+	}
+
+	var expiresAt time.Time
+	if exp, err := claims.GetExpirationTime(); err == nil && exp != nil {
+		expiresAt = exp.Time
+	}
+
 	return &domain.UserExtended{
 		ID:            userID,
 		Username:      username,
@@ -100,6 +116,8 @@ func (m *tokenManager) parseAccessToken(token string) (*domain.UserExtended, err
 		Profile:       profile,
 		Subgroup:      subgroup,
 		EnglishGroup:  englishGroup,
+		GroupsAt:      groupsAt,
+		ExpiresAt:     expiresAt,
 	}, nil
 }
 
