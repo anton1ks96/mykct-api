@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/anton1ks96/mykct-api/internal/auth/domain"
@@ -104,10 +105,19 @@ func (s *Service) resolveUser(ctx context.Context, input SignInInput) (*domain.U
 }
 
 // testUser - заглушка профиля для разработки без доступа к каталогу колледжа.
+// Роль задаётся логином, а логин попадает в имя: иначе в тестовом режиме не
+// отличить отправителей в чате и не проверить действия администратора.
 func testUser(userID string) *domain.UserExtended {
+	switch {
+	case strings.HasPrefix(userID, "admin"):
+		return &domain.UserExtended{ID: userID, Username: "Администратор " + userID, Role: domain.RoleAdmin}
+	case strings.HasPrefix(userID, "teacher"):
+		return &domain.UserExtended{ID: userID, Username: "Преподаватель " + userID, Role: domain.RoleTeacher}
+	}
+
 	return &domain.UserExtended{
 		ID:            userID,
-		Username:      "Тестовый Пользователь",
+		Username:      "Студент " + userID,
 		Role:          domain.RoleStudent,
 		AcademicGroup: "ИТ25-11",
 		Profile:       "BE",
