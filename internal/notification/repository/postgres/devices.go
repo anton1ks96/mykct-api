@@ -102,3 +102,25 @@ func (r *DeviceRepository) TokensByGroup(ctx context.Context, group string) ([]s
 
 	return tokens, nil
 }
+
+// TokensByUsers возвращает FCM-токены всех устройств пользователей.
+func (r *DeviceRepository) TokensByUsers(ctx context.Context, userIDs []string) ([]string, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+
+	op := logger.NewLogOp(ctx, log, "TokensByUsers")
+
+	query, args, err := sqlx.In(`SELECT token FROM notification_devices WHERE user_id IN (?) AND token <> ''`, userIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build users devices query: %w", err)
+	}
+
+	var tokens []string
+	if err := r.db.SelectContext(ctx, &tokens, r.db.Rebind(query), args...); err != nil {
+		op.Failed(err).Int("users", len(userIDs)).Msg("failed to find users devices")
+		return nil, fmt.Errorf("failed to find users devices: %w", err)
+	}
+
+	return tokens, nil
+}

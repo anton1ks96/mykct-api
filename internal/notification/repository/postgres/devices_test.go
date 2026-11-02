@@ -114,3 +114,32 @@ func TestDeviceDeleteTokens(t *testing.T) {
 		t.Errorf("DeleteTokens() left %v, want [fcm-2]", tokens)
 	}
 }
+
+// TestDeviceTokensByUsers - токены ищутся по владельцам, чужие не попадают.
+func TestDeviceTokensByUsers(t *testing.T) {
+	repo := NewDeviceRepository(pgtest.DB(t, "notification_devices"))
+	ctx := context.Background()
+
+	for _, d := range []*domain.Device{
+		{DeviceID: "phone-a", Token: "fcm-a", Platform: domain.PlatformIOS, UserID: "a", AcademicGroup: "ИТ25-11", UpdatedAt: time.Now()},
+		{DeviceID: "tablet-a", Token: "fcm-a2", Platform: domain.PlatformIOS, UserID: "a", AcademicGroup: "ИТ25-11", UpdatedAt: time.Now()},
+		{DeviceID: "phone-b", Token: "fcm-b", Platform: domain.PlatformAndroid, UserID: "b", AcademicGroup: "ИТ25-11", UpdatedAt: time.Now()},
+	} {
+		if err := repo.Upsert(ctx, d); err != nil {
+			t.Fatalf("Upsert() returned error: %v", err)
+		}
+	}
+
+	tokens, err := repo.TokensByUsers(ctx, []string{"a", "c"})
+	if err != nil {
+		t.Fatalf("TokensByUsers() returned error: %v", err)
+	}
+	slices.Sort(tokens)
+	if !slices.Equal(tokens, []string{"fcm-a", "fcm-a2"}) {
+		t.Errorf("TokensByUsers() = %v, want both devices of a", tokens)
+	}
+
+	if tokens, err := repo.TokensByUsers(ctx, nil); err != nil || len(tokens) != 0 {
+		t.Errorf("TokensByUsers(nil) = %v, %v; want empty", tokens, err)
+	}
+}

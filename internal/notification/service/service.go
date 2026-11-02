@@ -19,18 +19,28 @@ var log = logger.ComponentLogger("notification.service")
 // maxTokensPerBatch - предел FCM на один multicast-запрос.
 const maxTokensPerBatch = 500
 
-// AndroidChannelID - канал уведомлений на Android. Клиент заводит канал с тем
-// же идентификатором, иначе система положит пуш в канал по умолчанию.
+// AndroidChannelID - канал уведомлений расписания на Android. Клиент заводит
+// канал с тем же идентификатором, иначе система положит пуш в канал по умолчанию.
 const AndroidChannelID = "schedule"
+
+// Message - уведомление для рассылки.
+type Message struct {
+	Title   string
+	Body    string
+	Data    map[string]string // Что открыть по нажатию: type и его параметры
+	Thread  string            // Группа уведомлений: iOS thread-id, Android tag; пусто - без группы
+	Channel string            // Канал Android; пусто - канал расписания
+}
 
 // ErrPushDisabled - рассылка выключена: не задан ключ сервисного аккаунта.
 var ErrPushDisabled = errors.New("push notifications are disabled")
 
-// Devices - хранилище устройств. Реализуется mongo.DeviceRepository.
+// Devices - хранилище устройств. Реализуется postgres.DeviceRepository.
 type Devices interface {
 	Upsert(ctx context.Context, device *domain.Device) error
 	DeleteTokens(ctx context.Context, tokens []string) error
 	TokensByGroup(ctx context.Context, group string) ([]string, error)
+	TokensByUsers(ctx context.Context, userIDs []string) ([]string, error)
 }
 
 // Service учитывает устройства и рассылает на них уведомления.
@@ -78,17 +88,35 @@ const (
 	quietTo   = 8
 )
 
-// apnsConfig задаёт звук уведомления. Общий notification FCM кладёт в aps.alert,
-// а звук живёт только в самом aps, поэтому без этого блока баннер приходит молча.
-// В тихие часы блок не отправляется вовсе - уведомление остаётся беззвучным.
-func apnsConfig(now time.Time) *messaging.APNSConfig {
+// apnsConfig задаёт звук и группу уведомления. Общий notification FCM кладёт в
+// aps.alert, а звук и thread-id живут только в самом aps, поэтому без этого
+// блока баннер приходит молча и вне группы. В тихие часы пропадает только звук:
+// группа чата нужна и ночью. Нет ни звука, ни группы - блока нет вовсе.
+func apnsConfig(now time.Time, thread string) *messaging.APNSConfig {
 	hour := now.In(collegetime.TZ()).Hour()
-	if hour >= quietFrom || hour < quietTo {
+	quiet := hour >= quietFrom || hour < quietTo
+	if quiet && thread == "" {
 		return nil
 	}
 
-	return &messaging.APNSConfig{
-		Payload: &messaging.APNSPayload{Aps: &messaging.Aps{Sound: "default"}},
+	aps := &messaging.Aps{ThreadID: thread}
+	if !quiet {
+		aps.Sound = "default"
+	}
+
+	return &messaging.APNSConfig{Payload: &messaging.APNSPayload{Aps: aps}}
+}
+
+// androidConfig задаёт канал и тег: уведомление с тем же тегом заменяет
+// предыдущее, и чат не засыпает шторку десятком строк.
+func androidConfig(msg Message) *messaging.AndroidConfig {
+	channel := msg.Channel
+	if channel == "" {
+		channel = AndroidChannelID
+	}
+
+	return &messaging.AndroidConfig{
+		Notification: &messaging.AndroidNotification{ChannelID: channel, Tag: msg.Thread},
 	}
 }
 
@@ -110,6 +138,45 @@ func (s *Service) NotifyGroup(ctx context.Context, group, title, body string, da
 		return nil
 	}
 
+	if err := s.send(ctx, op, tokens, Message{Title: title, Body: body, Data: data}); err != nil {
+		return fmt.Errorf("failed to send push to group %s: %w", group, err)
+	}
+
+	return nil
+}
+
+// NotifyUsers рассылает уведомление всем устройствам пользователей - например,
+// участникам чата без отправителя. Токены, которые FCM назвал мёртвыми,
+// удаляются по ходу.
+func (s *Service) NotifyUsers(ctx context.Context, userIDs []string, msg Message) error {
+	if s.fcm == nil {
+		return ErrPushDisabled
+	}
+
+	op := logger.NewLogOp(ctx, log, "NotifyUsers")
+
+	if len(userIDs) == 0 {
+		return nil
+	}
+
+	tokens, err := s.devices.TokensByUsers(ctx, userIDs)
+	if err != nil {
+		return err
+	}
+	if len(tokens) == 0 {
+		op.Debug().Int("users", len(userIDs)).Msg("no devices for users")
+		return nil
+	}
+
+	if err := s.send(ctx, op, tokens, msg); err != nil {
+		return fmt.Errorf("failed to send push to %d users: %w", len(userIDs), err)
+	}
+
+	return nil
+}
+
+// send рассылает уведомление пачками по пределу FCM и удаляет мёртвые токены.
+func (s *Service) send(ctx context.Context, op *logger.LogOp, tokens []string, msg Message) error {
 	var sent, failed int
 	var dead []string
 	for start := 0; start < len(tokens); start += maxTokensPerBatch {
@@ -117,15 +184,13 @@ func (s *Service) NotifyGroup(ctx context.Context, group, title, body string, da
 
 		resp, err := s.fcm.SendEachForMulticast(ctx, &messaging.MulticastMessage{
 			Tokens:       batch,
-			Notification: &messaging.Notification{Title: title, Body: body},
-			Data:         data,
-			Android: &messaging.AndroidConfig{
-				Notification: &messaging.AndroidNotification{ChannelID: AndroidChannelID},
-			},
-			APNS: apnsConfig(time.Now()),
+			Notification: &messaging.Notification{Title: msg.Title, Body: msg.Body},
+			Data:         msg.Data,
+			Android:      androidConfig(msg),
+			APNS:         apnsConfig(time.Now(), msg.Thread),
 		})
 		if err != nil {
-			return fmt.Errorf("failed to send push to group %s: %w", group, err)
+			return err
 		}
 
 		sent += resp.SuccessCount
@@ -134,13 +199,13 @@ func (s *Service) NotifyGroup(ctx context.Context, group, title, body string, da
 				continue
 			}
 			// InvalidArgument сюда не входит: его же FCM отвечает на кривой
-			// payload, и тогда удаление снесло бы все токены группы разом
+			// payload, и тогда удаление снесло бы все токены разом
 			if messaging.IsUnregistered(r.Error) || messaging.IsSenderIDMismatch(r.Error) {
 				dead = append(dead, batch[i])
 				continue
 			}
 			failed++
-			op.Warn().Err(r.Error).Str("group", group).Msg("push was not delivered")
+			op.Warn().Err(r.Error).Str("type", msg.Data["type"]).Msg("push was not delivered")
 		}
 	}
 
@@ -148,7 +213,7 @@ func (s *Service) NotifyGroup(ctx context.Context, group, title, body string, da
 		op.Warn().Err(err).Msg("failed to drop dead tokens")
 	}
 
-	op.Info().Str("group", group).Int("sent", sent).Int("failed", failed).
+	op.Info().Str("type", msg.Data["type"]).Int("sent", sent).Int("failed", failed).
 		Int("dead", len(dead)).Msg("push sent")
 
 	return nil
