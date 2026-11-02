@@ -189,6 +189,7 @@ type (
 	ChatConfig struct {
 		Enabled          bool // Включены ли чаты: выключенные отвечают 503
 		MessageMaxLength int  // Предел текста сообщения в символах
+		StreamsPerUser   int  // Потоков событий на пользователя; лишний выбивает самый старый
 	}
 )
 
@@ -464,6 +465,10 @@ func setFromEnv(cfg *Config) error {
 	cfg.Chat.MessageMaxLength = getEnvAsInt("CHAT_MESSAGE_MAX_LENGTH", 4096)
 	if cfg.Chat.MessageMaxLength < 1 {
 		return fmt.Errorf("CHAT_MESSAGE_MAX_LENGTH must be positive")
+	}
+	cfg.Chat.StreamsPerUser = getEnvAsInt("CHAT_STREAMS_PER_USER", 5)
+	if cfg.Chat.StreamsPerUser < 1 {
+		return fmt.Errorf("CHAT_STREAMS_PER_USER must be positive")
 	}
 
 	return nil

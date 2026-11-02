@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anton1ks96/mykct-api/internal/chat/domain"
+	"github.com/anton1ks96/mykct-api/internal/chat/hub"
 	"github.com/anton1ks96/mykct-api/internal/chat/repository"
 	"github.com/anton1ks96/mykct-api/internal/platform/config"
 	"github.com/anton1ks96/mykct-api/pkg/logger"
@@ -21,6 +22,7 @@ var log = logger.ComponentLogger("chat.service")
 type Service struct {
 	chats    repository.ChatRepository
 	messages repository.MessageRepository
+	events   *hub.Hub // Раздача событий открытым потокам этого инстанса
 	cfg      config.ChatConfig
 	now      func() time.Time
 
@@ -34,15 +36,17 @@ type syncState struct {
 	hash     string
 }
 
-// NewService собирает сервис чатов из хранилищ и настроек.
+// NewService собирает сервис чатов из хранилищ, хаба событий и настроек.
 func NewService(
 	chats repository.ChatRepository,
 	messages repository.MessageRepository,
+	events *hub.Hub,
 	cfg config.ChatConfig,
 ) *Service {
 	return &Service{
 		chats:    chats,
 		messages: messages,
+		events:   events,
 		cfg:      cfg,
 		now:      time.Now,
 		synced:   make(map[string]syncState),

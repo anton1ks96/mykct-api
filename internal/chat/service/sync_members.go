@@ -45,8 +45,11 @@ func (s *Service) syncMembers(ctx context.Context, v *Viewer) error {
 	s.synced[v.ID] = state
 	s.mu.Unlock()
 
+	// Открытые потоки подписаны на старый набор чатов: выбитые, они
+	// переподключатся с новым
 	if res.Changed {
 		op.Info().Str("user_id", v.ID).Int("chats", len(specs)).Msg("chat membership changed")
+		s.events.DropUser(v.ID)
 	}
 
 	return nil

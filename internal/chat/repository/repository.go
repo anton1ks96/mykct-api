@@ -22,6 +22,9 @@ type ChatRepository interface {
 	// FindAccess возвращает чат и участие в нём пользователя; нет чата -
 	// domain.ErrChatNotFound.
 	FindAccess(ctx context.Context, chatID uuid.UUID, userID string) (*domain.ChatAccess, error)
+	// Cursors возвращает последние номера чатов пользователя; all - всех чатов,
+	// для администратора.
+	Cursors(ctx context.Context, userID string, all bool) ([]domain.ChatCursor, error)
 }
 
 // MessageRepository - сообщения чатов.

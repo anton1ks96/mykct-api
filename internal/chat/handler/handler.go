@@ -9,6 +9,7 @@ import (
 	authdomain "github.com/anton1ks96/mykct-api/internal/auth/domain"
 	"github.com/anton1ks96/mykct-api/internal/chat/domain"
 	"github.com/anton1ks96/mykct-api/internal/chat/service"
+	"github.com/anton1ks96/mykct-api/internal/platform/config"
 	"github.com/anton1ks96/mykct-api/internal/platform/router/middleware"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -17,10 +18,12 @@ import (
 // Лимиты по пользователю, в минуту и всплеск. Список грузится на старте и при
 // каждом выходе приложения на передний план, история - при прокрутке.
 const (
-	readRate   = 60
-	readBurst  = 20
-	writeRate  = 30
-	writeBurst = 10
+	readRate    = 60
+	readBurst   = 20
+	writeRate   = 30
+	writeBurst  = 10
+	streamRate  = 10
+	streamBurst = 5
 )
 
 // maxBodyBytes - предел JSON-тела запроса: текст сообщения в 4096 символов
@@ -34,6 +37,7 @@ type Handler struct {
 	rateLimiter      *middleware.RateLimiter
 	enabled          bool // Выключенные чаты отвечают 503 на всех маршрутах
 	messageMaxLength int  // Для текста ошибки о длинном сообщении
+	streamOpts       StreamOptions
 }
 
 // NewHandler создаёт хендлер модуля чатов с middleware аутентификации.
@@ -41,15 +45,16 @@ func NewHandler(
 	svc *service.Service,
 	auth gin.HandlerFunc,
 	rateLimiter *middleware.RateLimiter,
-	enabled bool,
-	messageMaxLength int,
+	cfg config.ChatConfig,
+	stream StreamOptions,
 ) *Handler {
 	return &Handler{
 		service:          svc,
 		auth:             auth,
 		rateLimiter:      rateLimiter,
-		enabled:          enabled,
-		messageMaxLength: messageMaxLength,
+		enabled:          cfg.Enabled,
+		messageMaxLength: cfg.MessageMaxLength,
+		streamOpts:       stream,
 	}
 }
 
@@ -62,6 +67,7 @@ func (h *Handler) Init(v1 *gin.RouterGroup) {
 	chats := v1.Group("/chats", middleware.FeatureGate(h.enabled, "Чаты временно отключены"), h.auth)
 	{
 		chats.GET("", read, h.listChats)
+		chats.GET("/stream", h.rateLimiter.Limit(streamRate, streamBurst), h.stream)
 		chats.GET("/:id/messages", read, h.listMessages)
 		chats.POST("/:id/messages", write, h.sendMessage)
 		chats.DELETE("/:id/messages/:seq", write, h.deleteMessage)

@@ -54,5 +54,10 @@ func (s *Service) SendMessage(ctx context.Context, v *Viewer, in SendMessageInpu
 	op.Info().Str("chat_id", in.ChatID.String()).Int64("seq", msg.Seq).Bool("new", isNew).
 		Msg("message sent")
 
+	// 4. Событие - после коммита и только для новой вставки: повтор уже разослан
+	if isNew {
+		s.events.Publish(msg.ChatID, domain.Event{Type: domain.EventMessage, ChatID: msg.ChatID, Seq: msg.Seq, Message: msg})
+	}
+
 	return msg, nil
 }

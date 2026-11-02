@@ -23,9 +23,14 @@ func (s *Service) DeleteMessage(ctx context.Context, v *Viewer, chatID uuid.UUID
 		return err
 	}
 
-	if _, err := s.messages.MarkDeleted(ctx, chatID, seq, v.ID, s.now().UTC()); err != nil {
+	deleted, err := s.messages.MarkDeleted(ctx, chatID, seq, v.ID, s.now().UTC())
+	if err != nil {
 		logFailure(op, err, "failed to delete message")
 		return err
+	}
+
+	if deleted {
+		s.events.Publish(chatID, domain.Event{Type: domain.EventMessageDeleted, ChatID: chatID, Seq: seq})
 	}
 
 	return nil

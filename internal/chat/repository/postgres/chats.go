@@ -324,6 +324,42 @@ func (r *ChatRepository) FindAccess(ctx context.Context, chatID uuid.UUID, userI
 	}, nil
 }
 
+// cursorRow - последний номер сообщения чата.
+type cursorRow struct {
+	ChatID  uuid.UUID `db:"id"`
+	LastSeq int64     `db:"last_seq"`
+}
+
+// Cursors возвращает последние номера чатов пользователя или всех чатов.
+func (r *ChatRepository) Cursors(ctx context.Context, userID string, all bool) ([]domain.ChatCursor, error) {
+	op := logger.NewLogOp(ctx, log, "Cursors")
+
+	var (
+		rows []cursorRow
+		err  error
+	)
+	if all {
+		err = r.db.SelectContext(ctx, &rows, `SELECT id, last_seq FROM chats`)
+	} else {
+		err = r.db.SelectContext(ctx, &rows, `
+			SELECT c.id, c.last_seq
+			FROM chat_members m
+			JOIN chats c ON c.id = m.chat_id
+			WHERE m.user_id = $1`, userID)
+	}
+	if err != nil {
+		op.Failed(err).Str("user_id", userID).Msg("failed to read chat cursors")
+		return nil, fmt.Errorf("failed to read chat cursors: %w", err)
+	}
+
+	cursors := make([]domain.ChatCursor, 0, len(rows))
+	for _, row := range rows {
+		cursors = append(cursors, domain.ChatCursor{ChatID: row.ChatID, LastSeq: row.LastSeq})
+	}
+
+	return cursors, nil
+}
+
 // summaries переводит строки списка в доменные модели.
 func summaries(rows []summaryRow) []domain.ChatSummary {
 	result := make([]domain.ChatSummary, 0, len(rows))

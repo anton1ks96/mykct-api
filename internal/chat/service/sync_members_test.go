@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/anton1ks96/mykct-api/internal/chat/domain"
+	"github.com/anton1ks96/mykct-api/internal/chat/hub"
 	"github.com/anton1ks96/mykct-api/internal/platform/config"
 	"github.com/google/uuid"
 )
@@ -37,9 +38,16 @@ func (s *chatsStub) FindAccess(context.Context, uuid.UUID, string) (*domain.Chat
 	return s.access, nil
 }
 
+func (s *chatsStub) Cursors(context.Context, string, bool) ([]domain.ChatCursor, error) {
+	if s.access == nil {
+		return nil, nil
+	}
+	return []domain.ChatCursor{{ChatID: s.access.ID, LastSeq: s.access.LastSeq}}, nil
+}
+
 // newTestService собирает сервис на заглушках с пределом текста 10 символов.
 func newTestService(chats *chatsStub, messages *messagesStub) *Service {
-	return NewService(chats, messages, config.ChatConfig{Enabled: true, MessageMaxLength: 10})
+	return NewService(chats, messages, hub.New(8, 5), config.ChatConfig{Enabled: true, MessageMaxLength: 10})
 }
 
 // TestSyncMembersCachesSnapshot - тот же снимок второй раз в базу не идёт, а

@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"firebase.google.com/go/v4/messaging"
 	attendancehandler "github.com/anton1ks96/mykct-api/internal/attendance/handler"
@@ -20,6 +21,7 @@ import (
 	authpg "github.com/anton1ks96/mykct-api/internal/auth/repository/postgres"
 	authservice "github.com/anton1ks96/mykct-api/internal/auth/service"
 	chathandler "github.com/anton1ks96/mykct-api/internal/chat/handler"
+	chathub "github.com/anton1ks96/mykct-api/internal/chat/hub"
 	chatpg "github.com/anton1ks96/mykct-api/internal/chat/repository/postgres"
 	chatservice "github.com/anton1ks96/mykct-api/internal/chat/service"
 	notificationhandler "github.com/anton1ks96/mykct-api/internal/notification/handler"
@@ -42,6 +44,13 @@ import (
 	"github.com/anton1ks96/mykct-api/pkg/logger"
 	pkgsentry "github.com/anton1ks96/mykct-api/pkg/sentry"
 	"github.com/gin-gonic/gin"
+)
+
+// Поток событий чатов: буфер на поток и heartbeat. Клиент ждёт данных 30 с,
+// ping раз в 15 с держит поток живым и через прокси.
+const (
+	chatStreamBuffer = 64
+	chatStreamPing   = 15 * time.Second
 )
 
 // main - точка входа. Весь DI собирается здесь, в порядке зависимостей.
@@ -92,6 +101,11 @@ func main() {
 	// Rate limiter
 	rateLimiter := middleware.NewRateLimiter(cfg.RateLimit)
 	defer rateLimiter.Close()
+
+	// Контекст фоновой работы создаётся до модулей: по нему же закрываются
+	// потоки событий, иначе srv.Shutdown ждал бы их до SHUTDOWN_TIMEOUT
+	workerCtx, stopWorkers := context.WithCancel(context.Background())
+	var workers sync.WaitGroup
 
 	// Модуль аутентификации
 	if cfg.Auth.TestMode {
@@ -153,9 +167,16 @@ func main() {
 	// Модуль чатов
 	chatChats := chatpg.NewChatRepository(db)
 	chatMessages := chatpg.NewMessageRepository(db)
-	chatSvc := chatservice.NewService(chatChats, chatMessages, cfg.Chat)
-	chatAPI := chathandler.NewHandler(chatSvc, authAPI.Auth(), rateLimiter, cfg.Chat.Enabled,
-		cfg.Chat.MessageMaxLength)
+	chatEvents := chathub.New(chatStreamBuffer, cfg.Chat.StreamsPerUser)
+	chatSvc := chatservice.NewService(chatChats, chatMessages, chatEvents, cfg.Chat)
+	chatAPI := chathandler.NewHandler(chatSvc, authAPI.Auth(), rateLimiter, cfg.Chat,
+		chathandler.StreamOptions{
+			PingInterval: chatStreamPing,
+			WriteTimeout: cfg.Server.WriteTimeout,
+			Shutdown:     workerCtx.Done(),
+		})
+	// У потока свой лимит открытий по пользователю, общий по IP ему не нужен
+	rateLimiter.ExemptFromIPLimit("/api/mykct/v1/chats/stream")
 
 	// Роутер и сервер
 	r := router.NewRouter(cfg, rateLimiter, authAPI, scheduleAPI, attendanceAPI, performanceAPI,
@@ -166,9 +187,6 @@ func main() {
 		logger.Fatal().Err(err).Msg("failed to init routes")
 	}
 	srv := server.NewServer(cfg, engine)
-
-	workerCtx, stopWorkers := context.WithCancel(context.Background())
-	var workers sync.WaitGroup
 
 	workers.Add(1)
 	go func() {

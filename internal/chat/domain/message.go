@@ -23,6 +23,30 @@ func (m *Message) Deleted() bool {
 	return !m.DeletedAt.IsZero()
 }
 
+// Типы событий потока.
+const (
+	// EventMessage - новое сообщение.
+	EventMessage = "message"
+	// EventMessageDeleted - администратор удалил сообщение.
+	EventMessageDeleted = "message_deleted"
+	// EventRead - пользователь прочитал чат на другом устройстве.
+	EventRead = "read"
+)
+
+// Event - событие чата для открытых потоков.
+type Event struct {
+	Type    string
+	ChatID  uuid.UUID
+	Seq     int64    // Номер удалённого или прочитанного сообщения
+	Message *Message // Для EventMessage
+}
+
+// ChatCursor - последний номер сообщения чата: по нему клиент видит, отстал ли он.
+type ChatCursor struct {
+	ChatID  uuid.UUID
+	LastSeq int64
+}
+
 // MessageQuery - страница истории: последняя, старее BeforeSeq или новее
 // AfterSeq. Нулевые границы не заданы.
 type MessageQuery struct {
