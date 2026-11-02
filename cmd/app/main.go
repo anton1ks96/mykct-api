@@ -42,6 +42,7 @@ import (
 	"github.com/anton1ks96/mykct-api/pkg/database/postgres"
 	pkgfirebase "github.com/anton1ks96/mykct-api/pkg/firebase"
 	"github.com/anton1ks96/mykct-api/pkg/logger"
+	pkgs3 "github.com/anton1ks96/mykct-api/pkg/s3"
 	pkgsentry "github.com/anton1ks96/mykct-api/pkg/sentry"
 	"github.com/gin-gonic/gin"
 )
@@ -164,7 +165,22 @@ func main() {
 	performanceSvc := performanceservice.NewService(performancePortal)
 	performanceAPI := performancehandler.NewHandler(performanceSvc, authAPI.Auth(), cfg.Performance.Enabled)
 
-	// Модуль чатов
+	// Модуль чатов. Хранилище вложений поднимается только с включёнными чатами:
+	// без них ключей S3 в конфиге нет
+	if cfg.Chat.Enabled {
+		s3Clients, err := pkgs3.NewClients(cfg.S3)
+		if err != nil {
+			logger.Fatal().Err(err).Msg("failed to init S3 clients")
+		}
+		bucketCtx, cancelBucket := context.WithTimeout(context.Background(), cfg.Postgres.ConnectTimeout)
+		err = s3Clients.EnsureBucket(bucketCtx, cfg.S3.Region)
+		cancelBucket()
+		if err != nil {
+			logger.Fatal().Err(err).Msg("failed to prepare S3 bucket")
+		}
+		logger.Info().Str("bucket", cfg.S3.Bucket).Msg("chat attachments storage ready")
+	}
+
 	chatChats := chatpg.NewChatRepository(db)
 	chatMessages := chatpg.NewMessageRepository(db)
 	chatEvents := chathub.New(chatStreamBuffer, cfg.Chat.StreamsPerUser)

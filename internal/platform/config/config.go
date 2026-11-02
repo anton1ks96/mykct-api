@@ -48,6 +48,7 @@ type (
 		Performance PerformanceConfig
 		Push        PushConfig
 		Chat        ChatConfig
+		S3          S3Config
 	}
 
 	// ServiceConfig содержит общие настройки сервиса.
@@ -190,6 +191,17 @@ type (
 		Enabled          bool // Включены ли чаты: выключенные отвечают 503
 		MessageMaxLength int  // Предел текста сообщения в символах
 		StreamsPerUser   int  // Потоков событий на пользователя; лишний выбивает самый старый
+	}
+
+	// S3Config содержит настройки S3-совместимого хранилища вложений (MinIO).
+	S3Config struct {
+		Endpoint  string // Как бэкенд ходит в хранилище: minio:9000
+		PublicURL string // Как его видят телефоны: https://media.example.ru; под него подписываются ссылки
+		AccessKey string
+		SecretKey string
+		Bucket    string
+		UseSSL    bool   // TLS до Endpoint
+		Region    string // Регион сервера: входит в подпись ссылок, должен совпадать
 	}
 )
 
@@ -469,6 +481,19 @@ func setFromEnv(cfg *Config) error {
 	cfg.Chat.StreamsPerUser = getEnvAsInt("CHAT_STREAMS_PER_USER", 5)
 	if cfg.Chat.StreamsPerUser < 1 {
 		return fmt.Errorf("CHAT_STREAMS_PER_USER must be positive")
+	}
+
+	// Хранилище вложений нужно только чатам: без них ключи не спрашиваются
+	cfg.S3.Bucket = getEnvOrDefault("S3_BUCKET", "mykct-chat")
+	cfg.S3.UseSSL = getEnvAsBool("S3_USE_SSL", false)
+	cfg.S3.Region = getEnvOrDefault("S3_REGION", "us-east-1")
+	cfg.S3.Endpoint = os.Getenv("S3_ENDPOINT")
+	cfg.S3.PublicURL = os.Getenv("S3_PUBLIC_URL")
+	cfg.S3.AccessKey = os.Getenv("S3_ACCESS_KEY")
+	cfg.S3.SecretKey = os.Getenv("S3_SECRET_KEY")
+	if cfg.Chat.Enabled && (cfg.S3.Endpoint == "" || cfg.S3.PublicURL == "" ||
+		cfg.S3.AccessKey == "" || cfg.S3.SecretKey == "") {
+		return fmt.Errorf("S3_ENDPOINT, S3_PUBLIC_URL, S3_ACCESS_KEY and S3_SECRET_KEY are required when CHATS_ENABLED=true")
 	}
 
 	return nil
