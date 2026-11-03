@@ -56,7 +56,7 @@ func (r *Router) InitRoutes() (*gin.Engine, error) {
 	{
 		api.GET("/ping", r.ping)
 
-		v1 := api.Group("/mykct/v1")
+		v1 := api.Group("/mykct/v1", middleware.NoStore())
 		{
 			for _, module := range r.modules {
 				module.Init(v1)
