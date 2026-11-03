@@ -69,6 +69,7 @@ type Member struct {
 type ChatSummary struct {
 	Chat
 	LastReadSeq int64    // У администратора, который не участник, равна LastSeq
+	UnreadCount int64    // Неудалённые сообщения новее отметки прочтения
 	LastMessage *Message // nil - сообщений нет
 }
 

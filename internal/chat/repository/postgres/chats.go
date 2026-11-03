@@ -25,8 +25,8 @@ var log = logger.ComponentLogger("chat.repository")
 // держит соединение пула, а их всего 25.
 const setLockTimeout = `SET LOCAL lock_timeout = '5s'`
 
-// summaryColumns - чат, отметка прочтения и последнее неудалённое сообщение.
-// Перед ними в запросе должен стоять столбец last_read_seq.
+// summaryColumns - чат и последнее неудалённое сообщение. Перед ними в запросе
+// должны стоять столбцы last_read_seq и unread_count.
 const summaryColumns = `c.id, c.kind, c.scope_key, c.title, c.write_policy, c.last_seq,
 	c.last_message_at, c.created_at,
 	lm.seq AS lm_seq, lm.client_id AS lm_client_id, lm.sender_id AS lm_sender_id,
@@ -56,6 +56,7 @@ type summaryRow struct {
 	LastMessageAt sql.NullTime   `db:"last_message_at"`
 	CreatedAt     time.Time      `db:"created_at"`
 	LastReadSeq   int64          `db:"last_read_seq"`
+	UnreadCount   int64          `db:"unread_count"`
 	MsgSeq        sql.NullInt64  `db:"lm_seq"`
 	MsgClientID   uuid.NullUUID  `db:"lm_client_id"`
 	MsgSenderID   sql.NullString `db:"lm_sender_id"`
@@ -78,6 +79,7 @@ func (r *summaryRow) toDomain() domain.ChatSummary {
 			CreatedAt:     r.CreatedAt,
 		},
 		LastReadSeq: r.LastReadSeq,
+		UnreadCount: r.UnreadCount,
 	}
 
 	if r.MsgSeq.Valid {
@@ -238,12 +240,15 @@ func (r *ChatRepository) SyncMembers(ctx context.Context, sync *domain.MemberSyn
 	return domain.SyncResult{Applied: true, Changed: joined > 0 || len(left) > 0}, nil
 }
 
-// ListByMember возвращает чаты пользователя с отметкой прочтения и последним
-// неудалённым сообщением.
+// ListByMember возвращает чаты пользователя с отметкой прочтения, числом
+// непрочитанных и последним сообщением. Удалённые не считаются ни там, ни там.
 func (r *ChatRepository) ListByMember(ctx context.Context, userID string) ([]domain.ChatSummary, error) {
 	op := logger.NewLogOp(ctx, log, "ListByMember")
 
-	query := `SELECT m.last_read_seq, ` + summaryColumns + `
+	query := `SELECT m.last_read_seq,
+		(SELECT count(*) FROM chat_messages um
+			WHERE um.chat_id = c.id AND um.seq > m.last_read_seq AND um.deleted_at IS NULL) AS unread_count,
+		` + summaryColumns + `
 		FROM chat_members m
 		JOIN chats c ON c.id = m.chat_id` + lastMessageJoin + `
 		WHERE m.user_id = $1
@@ -263,7 +268,7 @@ func (r *ChatRepository) ListByMember(ctx context.Context, userID string) ([]dom
 func (r *ChatRepository) ListAll(ctx context.Context) ([]domain.ChatSummary, error) {
 	op := logger.NewLogOp(ctx, log, "ListAll")
 
-	query := `SELECT c.last_seq AS last_read_seq, ` + summaryColumns + `
+	query := `SELECT c.last_seq AS last_read_seq, 0 AS unread_count, ` + summaryColumns + `
 		FROM chats c` + lastMessageJoin + `
 		` + summaryOrder
 

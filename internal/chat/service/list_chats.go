@@ -64,7 +64,7 @@ func newChatView(summary *domain.ChatSummary, v *Viewer, now time.Time) ChatView
 		Title:       chatTitle(&summary.Chat, now),
 		LastSeq:     summary.LastSeq,
 		CanWrite:    canWrite(&summary.Chat, v),
-		UnreadCount: max(summary.LastSeq-summary.LastReadSeq, 0),
+		UnreadCount: summary.UnreadCount,
 		LastMessage: summary.LastMessage,
 	}
 }

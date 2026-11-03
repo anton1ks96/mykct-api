@@ -232,8 +232,8 @@ func TestSyncMembersConcurrentDevices(t *testing.T) {
 	}
 }
 
-// TestListLastMessage - в списке последнее неудалённое сообщение, чаты с
-// активностью выше чатов без сообщений, админ видит все чаты.
+// TestListLastMessage - в списке последнее неудалённое сообщение, удалённые не
+// в непрочитанных, чаты с активностью выше пустых, админ видит все чаты.
 func TestListLastMessage(t *testing.T) {
 	repo, db := newChatRepo(t)
 	ctx := context.Background()
@@ -262,6 +262,9 @@ func TestListLastMessage(t *testing.T) {
 	if last := summaries[0].LastMessage; last == nil || last.Seq != 1 || last.Content != "первое" {
 		t.Errorf("last message = %+v, want seq 1", last)
 	}
+	if summaries[0].UnreadCount != 1 {
+		t.Errorf("unread = %d, want 1: the deleted message does not count", summaries[0].UnreadCount)
+	}
 	if summaries[1].LastMessage != nil {
 		t.Errorf("empty chat has last message: %+v", summaries[1].LastMessage)
 	}
@@ -270,7 +273,7 @@ func TestListLastMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAll() returned error: %v", err)
 	}
-	if len(all) != 2 || all[0].LastReadSeq != all[0].LastSeq {
+	if len(all) != 2 || all[0].LastReadSeq != all[0].LastSeq || all[0].UnreadCount != 0 {
 		t.Errorf("ListAll() = %+v, want 2 chats read up to last_seq", all)
 	}
 }
