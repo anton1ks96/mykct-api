@@ -241,3 +241,25 @@ func TestSendMessageRepeatOfDeleted(t *testing.T) {
 	default:
 	}
 }
+
+// TestDeleteMessageQuarantinesFiles - файлы удалённого сообщения переезжают
+// под другой ключ, и выданные на старый ссылки больше не работают.
+func TestDeleteMessageQuarantinesFiles(t *testing.T) {
+	access := chatAccess(domain.WriteMembers, false)
+	svc, _, atts, storage := mediaService(access)
+	att := pending(access.ID, 10)
+	att.StorageKey, att.MessageSeq = fileKey(access.ID, att.ID), 3
+	atts.bound = []domain.Attachment{att}
+
+	if err := svc.DeleteMessage(context.Background(), admin(), access.ID, 3); err != nil {
+		t.Fatalf("DeleteMessage() returned error: %v", err)
+	}
+
+	quarantined := deletedKey(access.ID, att.ID)
+	if storage.copied[att.StorageKey] != quarantined || atts.keys[att.ID] != quarantined {
+		t.Errorf("copied %v, keys %v, want %s", storage.copied, atts.keys, quarantined)
+	}
+	if len(storage.removed) != 1 || storage.removed[0] != att.StorageKey {
+		t.Errorf("removed %v, want the old key", storage.removed)
+	}
+}

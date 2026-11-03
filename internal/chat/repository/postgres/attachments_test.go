@@ -227,3 +227,31 @@ func TestReserveIgnoresExpired(t *testing.T) {
 		t.Errorf("Reserve() after the abandoned one expired = %v, want it to fit", err)
 	}
 }
+
+// TestSetStorageKey - ключ файла меняется только у своего вложения.
+func TestSetStorageKey(t *testing.T) {
+	_, db, chatID := newGroupChat(t)
+	repo := NewAttachmentRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	moved, other := newAttachment(chatID, "a", 10, now), newAttachment(chatID, "a", 10, now)
+	for _, att := range []*domain.Attachment{moved, other} {
+		if err := repo.Reserve(ctx, att, domain.Quota{}, now); err != nil {
+			t.Fatalf("Reserve() returned error: %v", err)
+		}
+	}
+	if err := repo.SetStorageKey(ctx, moved.ID, "deleted/x"); err != nil {
+		t.Fatalf("SetStorageKey() returned error: %v", err)
+	}
+
+	found, err := repo.FindUnbound(ctx, chatID, "a", []uuid.UUID{moved.ID, other.ID}, now)
+	if err != nil || len(found) != 2 {
+		t.Fatalf("FindUnbound() = %+v, %v", found, err)
+	}
+	for _, att := range found {
+		if want := map[uuid.UUID]string{moved.ID: "deleted/x", other.ID: other.StorageKey}[att.ID]; att.StorageKey != want {
+			t.Errorf("attachment %s key = %s, want %s", att.ID, att.StorageKey, want)
+		}
+	}
+}

@@ -90,6 +90,8 @@ func (streamAttachments) FindUnbound(context.Context, uuid.UUID, string, []uuid.
 
 func (streamAttachments) MarkReady(context.Context, uuid.UUID, string) error { return nil }
 
+func (streamAttachments) SetStorageKey(context.Context, uuid.UUID, string) error { return nil }
+
 func (streamAttachments) ByMessages(context.Context, []domain.MessageKey) ([]domain.Attachment, error) {
 	return nil, nil
 }

@@ -23,6 +23,7 @@ type attachmentsStub struct {
 	bound    []domain.Attachment
 	expired  []domain.Attachment
 	deleted  []uuid.UUID
+	keys     map[uuid.UUID]string // Новые ключи переехавших файлов
 }
 
 func (s *attachmentsStub) Reserve(_ context.Context, att *domain.Attachment, quota domain.Quota, _ time.Time) error {
@@ -49,6 +50,14 @@ func (s *attachmentsStub) MarkReady(_ context.Context, id uuid.UUID, storageKey 
 		s.ready = make(map[uuid.UUID]string)
 	}
 	s.ready[id] = storageKey
+	return nil
+}
+
+func (s *attachmentsStub) SetStorageKey(_ context.Context, id uuid.UUID, storageKey string) error {
+	if s.keys == nil {
+		s.keys = make(map[uuid.UUID]string)
+	}
+	s.keys[id] = storageKey
 	return nil
 }
 

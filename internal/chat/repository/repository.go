@@ -64,6 +64,8 @@ type AttachmentRepository interface {
 	// MarkReady отмечает файл проверенным и лежащим под постоянным ключом.
 	// Строки уже нет или вложение отправлено - domain.ErrAttachmentNotUploaded.
 	MarkReady(ctx context.Context, id uuid.UUID, storageKey string) error
+	// SetStorageKey меняет ключ файла вложения: файл переехал.
+	SetStorageKey(ctx context.Context, id uuid.UUID, storageKey string) error
 	// ByMessages возвращает вложения сообщений по порядку внутри каждого.
 	ByMessages(ctx context.Context, keys []domain.MessageKey) ([]domain.Attachment, error)
 	// ListExpired возвращает до limit неотправленных просроченных вложений.

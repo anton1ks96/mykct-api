@@ -198,6 +198,18 @@ func (r *AttachmentRepository) MarkReady(ctx context.Context, id uuid.UUID, stor
 	return nil
 }
 
+// SetStorageKey меняет ключ файла вложения: файл переехал.
+func (r *AttachmentRepository) SetStorageKey(ctx context.Context, id uuid.UUID, storageKey string) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE chat_attachments SET storage_key = $2 WHERE id = $1`,
+		id, storageKey); err != nil {
+		logger.NewLogOp(ctx, log, "SetStorageKey").Failed(err).Str("attachment_id", id.String()).
+			Msg("failed to set storage key")
+		return fmt.Errorf("failed to set storage key: %w", err)
+	}
+
+	return nil
+}
+
 // ByMessages возвращает вложения сообщений, по порядку внутри каждого.
 func (r *AttachmentRepository) ByMessages(ctx context.Context, keys []domain.MessageKey) ([]domain.Attachment, error) {
 	if len(keys) == 0 {

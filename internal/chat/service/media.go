@@ -109,6 +109,12 @@ func fileKey(chatID, id uuid.UUID) string {
 	return "chat/" + chatID.String() + "/" + id.String()
 }
 
+// deletedKey - ключ файла удалённого сообщения: выданные на chat/... ссылки по
+// нему уже не работают.
+func deletedKey(chatID, id uuid.UUID) string {
+	return "deleted/" + chatID.String() + "/" + id.String()
+}
+
 // contentDisposition - как хранилище отдаёт файл: фото и видео показываются,
 // документы скачиваются. Имя - по RFC 6266 с запасным ASCII-вариантом.
 func contentDisposition(att *domain.Attachment) string {
