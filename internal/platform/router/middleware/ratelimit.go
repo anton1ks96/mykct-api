@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -116,8 +117,8 @@ func (rl *RateLimiter) LimitByIP() gin.HandlerFunc {
 	}
 }
 
-// Limit - лимит на конкретном эндпоинте: ключ включает шаблон маршрута, а не путь
-// запроса, иначе у каждого /chats/:id был бы свой бакет.
+// Limit - лимит на конкретном эндпоинте: ключ - метод и шаблон маршрута, а не путь
+// запроса. Иначе у каждого /chats/:id был бы свой бакет, а GET и POST одного шаблона делили бы один.
 func (rl *RateLimiter) Limit(rateN, burst int) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !rl.enabled {
@@ -132,7 +133,7 @@ func (rl *RateLimiter) Limit(rateN, burst int) gin.HandlerFunc {
 			route = c.Request.URL.Path
 		}
 
-		limiter := rl.getVisitor("rl:"+route+":"+identifier, rateN, burst)
+		limiter := rl.getVisitor("rl:"+c.Request.Method+" "+route+":"+identifier, rateN, burst)
 
 		if retryAfter, ok := rl.allow(c, limiter); !ok {
 			rateLimitLog.Warn().
@@ -194,7 +195,8 @@ func (rl *RateLimiter) allow(c *gin.Context, limiter *rate.Limiter) (int, bool) 
 			res.Cancel()
 		}
 
-		retryAfter := int(res.Delay().Seconds())
+		// Вверх: клиент, который ждёт ровно Retry-After, не должен снова получить 429
+		retryAfter := int(math.Ceil(res.Delay().Seconds()))
 		if retryAfter <= 0 {
 			retryAfter = 1
 		}
