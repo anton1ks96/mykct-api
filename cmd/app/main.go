@@ -171,21 +171,21 @@ func main() {
 
 	// Модуль чатов. Хранилище вложений поднимается только с включёнными чатами:
 	// без них ключей S3 в конфиге нет. Интерфейс заполняется только живым
-	// хранилищем, как notifier расписания
+	// хранилищем, как notifier расписания. Бакет готовится в фоне: недоступный
+	// MinIO ломает вложения, а не весь API
 	var chatStorage chatrepository.Storage
 	if cfg.Chat.Enabled {
 		s3Clients, err := pkgs3.NewClients(cfg.S3)
 		if err != nil {
 			logger.Fatal().Err(err).Msg("failed to init S3 clients")
 		}
-		bucketCtx, cancelBucket := context.WithTimeout(context.Background(), cfg.Postgres.ConnectTimeout)
-		err = s3Clients.EnsureBucket(bucketCtx, cfg.S3.Region, chatservice.UploadPrefix)
-		cancelBucket()
-		if err != nil {
-			logger.Fatal().Err(err).Msg("failed to prepare S3 bucket")
-		}
 		chatStorage = chats3.NewStorage(s3Clients)
-		logger.Info().Str("bucket", cfg.S3.Bucket).Msg("chat attachments storage ready")
+
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			s3Clients.PrepareBucket(workerCtx, cfg.S3.Region, chatservice.UploadPrefix)
+		}()
 	}
 
 	chatChats := chatpg.NewChatRepository(db)

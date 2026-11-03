@@ -60,6 +60,10 @@ jobs:
           flock -w 900 9
           docker compose pull app
           docker compose up -d --wait postgres
+          # MinIO нужен только чатам: без ключей S3 он не стартует
+          if grep -q '^CHATS_ENABLED=true' .env; then
+            docker compose up -d --wait minio
+          fi
           docker compose up -d --force-recreate --no-deps app
           docker image prune -f
 

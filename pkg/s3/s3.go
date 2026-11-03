@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/anton1ks96/mykct-api/internal/platform/config"
 	"github.com/anton1ks96/mykct-api/pkg/logger"
@@ -56,6 +57,44 @@ func options(cfg config.S3Config, secure bool) *minio.Options {
 		Secure:       secure,
 		Region:       cfg.Region,
 		BucketLookup: minio.BucketLookupPath,
+	}
+}
+
+// Попытки подготовить бакет: срок одной и пауза между ними, от первой до
+// предельной.
+const (
+	bucketAttempt  = 10 * time.Second
+	bucketRetryMin = time.Second
+	bucketRetryMax = 30 * time.Second
+)
+
+// PrepareBucket повторяет EnsureBucket, пока хранилище не ответит или не
+// отменят ctx. Сервис стартует и без MinIO: пока бакета нет, не работают только
+// вложения. Первый сбой - в error, остальные - в warn, чтобы не засыпать Sentry.
+func (c *Clients) PrepareBucket(ctx context.Context, region string, temporary ...string) {
+	for attempt, delay := 1, bucketRetryMin; ; attempt, delay = attempt+1, min(2*delay, bucketRetryMax) {
+		attemptCtx, cancel := context.WithTimeout(ctx, bucketAttempt)
+		err := c.EnsureBucket(attemptCtx, region, temporary...)
+		cancel()
+		if err == nil {
+			logger.Info().Str("bucket", c.Bucket).Msg("S3 bucket ready")
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+
+		ev := logger.Warn()
+		if attempt == 1 {
+			ev = logger.Error()
+		}
+		ev.Err(err).Str("bucket", c.Bucket).Dur("retry_in", delay).Msg("S3 bucket is not ready, attachments fail until it is")
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
 	}
 }
 
