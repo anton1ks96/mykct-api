@@ -216,3 +216,29 @@ func TestSessionDeleteExpired(t *testing.T) {
 		t.Errorf("DeleteExpired() left %v, want [live]", hashes)
 	}
 }
+
+// TestSessionGroupsAt - время снимка групп переживает сохранение и ротацию, а
+// несчитанные группы остаются без времени.
+func TestSessionGroupsAt(t *testing.T) {
+	repo := newSessionRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	read := session("read", "i24s0291", "ИТ25-11", now.Add(time.Hour))
+	read.GroupsAt = now.Add(-time.Minute)
+	failed := session("failed", "i24s0292", "", now.Add(time.Hour))
+	for _, s := range []*domain.RefreshSession{read, failed} {
+		if err := repo.Save(ctx, s); err != nil {
+			t.Fatalf("Save() returned error: %v", err)
+		}
+	}
+
+	rotated, err := repo.Rotate(ctx, "read", "read2", now.Add(2*time.Hour))
+	if err != nil || !rotated.GroupsAt.Equal(read.GroupsAt.Truncate(time.Microsecond)) {
+		t.Errorf("Rotate() GroupsAt = %v, %v; want %v", rotated, err, read.GroupsAt)
+	}
+	found, err := repo.FindByTokenHash(ctx, "failed")
+	if err != nil || !found.GroupsAt.IsZero() {
+		t.Errorf("FindByTokenHash() GroupsAt = %v, %v; want zero", found, err)
+	}
+}

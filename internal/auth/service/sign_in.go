@@ -20,16 +20,19 @@ func (s *Service) SignIn(ctx context.Context, input SignInInput) (*SignInOutput,
 	}
 
 	// 1. Профиль пользователя: заглушка в тестовом режиме либо каталог колледжа
-	user, err := s.resolveUser(ctx, input)
+	user, groupsRead, err := s.resolveUser(ctx, input)
 	if err != nil {
 		logFailure(op, err, "sign in failed")
 		return nil, err
 	}
 
-	// Одно время на снимок групп в токене и создание сессии: из сессии оно же
-	// попадёт во все следующие access-токены
+	// Время снимка групп - время входа, из сессии оно попадёт и в следующие
+	// access-токены. Группы не прочитались - времени нет: пустой снимок не
+	// должен вытеснить из чатов настоящий
 	now := time.Now()
-	user.GroupsAt = now
+	if groupsRead {
+		user.GroupsAt = now
+	}
 
 	// 2. Выпуск пары токенов
 	accessToken, err := s.tokens.newAccessToken(user)
@@ -54,6 +57,7 @@ func (s *Service) SignIn(ctx context.Context, input SignInInput) (*SignInOutput,
 		Profile:       user.Profile,
 		Subgroup:      user.Subgroup,
 		EnglishGroup:  user.EnglishGroup,
+		GroupsAt:      user.GroupsAt,
 		ExpiresAt:     now.Add(s.refreshTokenTTL),
 		CreatedAt:     now,
 	}
@@ -74,34 +78,35 @@ func (s *Service) SignIn(ctx context.Context, input SignInInput) (*SignInOutput,
 	}, nil
 }
 
-// resolveUser возвращает профиль пользователя из каталога или заглушку.
-func (s *Service) resolveUser(ctx context.Context, input SignInInput) (*domain.UserExtended, error) {
+// resolveUser возвращает профиль пользователя из каталога или заглушку и то,
+// прочитались ли его группы.
+func (s *Service) resolveUser(ctx context.Context, input SignInInput) (*domain.UserExtended, bool, error) {
 	if s.testMode {
-		return testUser(input.UserID), nil
+		return testUser(input.UserID), true, nil
 	}
 
 	if err := s.directory.Authenticate(ctx, input.UserID, input.Password); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	user, err := s.directory.GetByID(ctx, input.UserID, input.Password)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// Учебных групп у преподавателей и администраторов нет
 	if user.Role == domain.RoleTeacher || user.Role == domain.RoleAdmin {
-		return domain.NewUserExtended(user, &domain.UserGroups{}), nil
+		return domain.NewUserExtended(user, &domain.UserGroups{}), true, nil
 	}
 
 	groups, err := s.directory.GetUserGroups(ctx, input.UserID, input.Password)
 	if err != nil {
 		// Неполный профиль лучше отказа во входе
 		log.Warn().Err(err).Str("user_id", input.UserID).Msg("failed to fetch user groups")
-		groups = &domain.UserGroups{}
+		return domain.NewUserExtended(user, &domain.UserGroups{}), false, nil
 	}
 
-	return domain.NewUserExtended(user, groups), nil
+	return domain.NewUserExtended(user, groups), true, nil
 }
 
 // testUser - заглушка профиля для разработки без доступа к каталогу колледжа.

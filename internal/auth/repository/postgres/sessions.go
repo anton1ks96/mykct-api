@@ -25,20 +25,21 @@ var log = logger.ComponentLogger("auth.repository")
 
 // sessionColumns - общий список колонок сессии для SELECT.
 const sessionColumns = `token_hash, user_id, username, role, academic_group,
-	profile, subgroup, english_group, expires_at, created_at`
+	profile, subgroup, english_group, groups_at, expires_at, created_at`
 
 // sessionRow - строка таблицы refresh_sessions. Доменная модель про db не знает.
 type sessionRow struct {
-	TokenHash     string    `db:"token_hash"`
-	UserID        string    `db:"user_id"`
-	Username      string    `db:"username"`
-	Role          string    `db:"role"`
-	AcademicGroup string    `db:"academic_group"`
-	Profile       string    `db:"profile"`
-	Subgroup      string    `db:"subgroup"`
-	EnglishGroup  string    `db:"english_group"`
-	ExpiresAt     time.Time `db:"expires_at"`
-	CreatedAt     time.Time `db:"created_at"`
+	TokenHash     string       `db:"token_hash"`
+	UserID        string       `db:"user_id"`
+	Username      string       `db:"username"`
+	Role          string       `db:"role"`
+	AcademicGroup string       `db:"academic_group"`
+	Profile       string       `db:"profile"`
+	Subgroup      string       `db:"subgroup"`
+	EnglishGroup  string       `db:"english_group"`
+	GroupsAt      sql.NullTime `db:"groups_at"`
+	ExpiresAt     time.Time    `db:"expires_at"`
+	CreatedAt     time.Time    `db:"created_at"`
 }
 
 // toDomain переводит строку в доменную модель.
@@ -52,6 +53,7 @@ func (r *sessionRow) toDomain() *domain.RefreshSession {
 		Profile:       r.Profile,
 		Subgroup:      r.Subgroup,
 		EnglishGroup:  r.EnglishGroup,
+		GroupsAt:      r.GroupsAt.Time,
 		ExpiresAt:     r.ExpiresAt,
 		CreatedAt:     r.CreatedAt,
 	}
@@ -79,11 +81,12 @@ func (r *SessionRepository) Save(ctx context.Context, session *domain.RefreshSes
 
 	query := `
 		INSERT INTO refresh_sessions (token_hash, user_id, username, role, academic_group,
-			profile, subgroup, english_group, expires_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`
+			profile, subgroup, english_group, groups_at, expires_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
+	groupsAt := sql.NullTime{Time: session.GroupsAt, Valid: !session.GroupsAt.IsZero()}
 	_, err := r.db.ExecContext(ctx, query, session.TokenHash, session.UserID, session.Username,
 		session.Role, session.AcademicGroup, session.Profile, session.Subgroup,
-		session.EnglishGroup, session.ExpiresAt, session.CreatedAt)
+		session.EnglishGroup, groupsAt, session.ExpiresAt, session.CreatedAt)
 	if err != nil {
 		op.Failed(err).Str("user_id", session.UserID).Msg("failed to save refresh session")
 		return fmt.Errorf("failed to save refresh session: %w", err)
