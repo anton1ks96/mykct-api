@@ -49,10 +49,10 @@ type ChatCursor struct {
 }
 
 // MessageQuery - страница истории: последняя, старее BeforeSeq или новее
-// AfterSeq. Нулевые границы не заданы.
+// AfterSeq.
 type MessageQuery struct {
-	BeforeSeq int64
-	AfterSeq  int64
+	BeforeSeq int64  // 0 - не задан
+	AfterSeq  *int64 // nil - не задан, 0 - с начала чата
 	Limit     int
 }
 

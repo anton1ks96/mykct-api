@@ -155,8 +155,9 @@ func TestListPages(t *testing.T) {
 		{"последняя страница", domain.MessageQuery{Limit: 3}, []int64{5, 6, 7}, true},
 		{"старее 5", domain.MessageQuery{BeforeSeq: 5, Limit: 3}, []int64{2, 3, 4}, true},
 		{"старее 2", domain.MessageQuery{BeforeSeq: 2, Limit: 3}, []int64{1}, false},
-		{"новее 4", domain.MessageQuery{AfterSeq: 4, Limit: 2}, []int64{5, 6}, true},
-		{"новее 5", domain.MessageQuery{AfterSeq: 5, Limit: 10}, []int64{6, 7}, false},
+		{"новее 4", domain.MessageQuery{AfterSeq: seqRef(4), Limit: 2}, []int64{5, 6}, true},
+		{"новее 5", domain.MessageQuery{AfterSeq: seqRef(5), Limit: 10}, []int64{6, 7}, false},
+		{"с начала", domain.MessageQuery{AfterSeq: seqRef(0), Limit: 2}, []int64{1, 2}, true},
 	} {
 		page, err := repo.List(ctx, chatID, tc.query)
 		if err != nil {
@@ -211,4 +212,9 @@ func TestMarkDeleted(t *testing.T) {
 	if kept := page.Messages[0]; kept.Deleted() || kept.Content != "оставить" {
 		t.Errorf("kept message = %+v", kept)
 	}
+}
+
+// seqRef - граница after_seq для запроса.
+func seqRef(seq int64) *int64 {
+	return &seq
 }

@@ -102,21 +102,44 @@ func (h *Handler) listMessages(c *gin.Context) {
 		return
 	}
 
-	var req messagesRequest
-	if err := c.ShouldBindQuery(&req); err != nil {
-		abortWithValidationError(c, &req, err)
+	// Границы разбираются руками: биндинг не отличает after_seq=0 от пропуска и
+	// не называет поле, которое не разобралось
+	before, ok := queryInt(c, "before_seq")
+	if !ok {
 		return
 	}
-	if req.BeforeSeq > 0 && req.AfterSeq > 0 {
+	after, ok := queryInt(c, "after_seq")
+	if !ok {
+		return
+	}
+	limit, ok := queryInt(c, "limit")
+	if !ok {
+		return
+	}
+	switch {
+	case before != nil && *before < 1:
+		abortWithFieldError(c, "before_seq", "Не меньше 1")
+		return
+	case after != nil && *after < 0:
+		abortWithFieldError(c, "after_seq", "Не меньше 0")
+		return
+	case before != nil && after != nil:
 		abortWithFieldError(c, "after_seq", "Нельзя вместе с before_seq")
+		return
+	case limit != nil && (*limit < 1 || *limit > 100):
+		abortWithFieldError(c, "limit", "От 1 до 100")
 		return
 	}
 
-	page, err := h.service.ListMessages(c.Request.Context(), viewer(c), chatID, domain.MessageQuery{
-		BeforeSeq: req.BeforeSeq,
-		AfterSeq:  req.AfterSeq,
-		Limit:     req.Limit,
-	})
+	q := domain.MessageQuery{AfterSeq: after}
+	if before != nil {
+		q.BeforeSeq = *before
+	}
+	if limit != nil {
+		q.Limit = int(*limit)
+	}
+
+	page, err := h.service.ListMessages(c.Request.Context(), viewer(c), chatID, q)
 	if err != nil {
 		h.abortWithDomainError(c, err)
 		return
@@ -264,6 +287,21 @@ func (h *Handler) listMembers(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, newMembersResponse(members))
+}
+
+// queryInt разбирает необязательное целое из query: nil - параметра нет, false -
+// ответ об ошибке уже отдан.
+func queryInt(c *gin.Context, name string) (*int64, bool) {
+	raw, ok := c.GetQuery(name)
+	if !ok {
+		return nil, true
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		abortWithFieldError(c, name, "Ожидается целое число")
+		return nil, false
+	}
+	return &n, true
 }
 
 // parseAttachmentIDs разбирает id вложений в любом регистре; повтор - ошибка.

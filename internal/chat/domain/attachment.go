@@ -98,3 +98,35 @@ func (e *QuotaError) Error() string {
 func (e *QuotaError) Is(target error) bool {
 	return target == ErrQuotaExceeded
 }
+
+// AttachmentFieldError - заявка на вложение не годится из-за поля Field. Имя
+// поля - как в API: по нему клиент показывает причину.
+type AttachmentFieldError struct {
+	Field string
+}
+
+// Error описывает отказ для логов.
+func (e *AttachmentFieldError) Error() string {
+	return "invalid attachment field " + e.Field
+}
+
+// Is делает AttachmentFieldError сравнимой с ErrInvalidAttachment через errors.Is.
+func (e *AttachmentFieldError) Is(target error) bool {
+	return target == ErrInvalidAttachment
+}
+
+// NotUploadedError - какие вложения сообщения не загружены: перезаливать
+// клиенту нужно только их.
+type NotUploadedError struct {
+	IDs []uuid.UUID
+}
+
+// Error описывает отказ для логов.
+func (e *NotUploadedError) Error() string {
+	return fmt.Sprintf("%d attachments are not uploaded", len(e.IDs))
+}
+
+// Is делает NotUploadedError сравнимой с ErrAttachmentNotUploaded через errors.Is.
+func (e *NotUploadedError) Is(target error) bool {
+	return target == ErrAttachmentNotUploaded
+}

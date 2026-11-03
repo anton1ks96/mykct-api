@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -55,15 +56,42 @@ func mediaTypeOf(name string) (mediaType, bool) {
 	return media, ok
 }
 
-// validName - имя для показа и Content-Disposition: без путей и управляющих
-// символов, не длиннее 255 символов.
+// invalidField - первое негодное поле заявки на вложение, как оно называется в
+// API; пусто - заявка годится.
+func invalidField(name string, in *CreateAttachmentInput) string {
+	switch {
+	case !validName(name):
+		return "name"
+	case in.Size < 1:
+		return "size"
+	case !validThumb(in.Thumb):
+		return "thumb"
+	case in.Width < 0 || in.Width > maxDimension:
+		return "width"
+	case in.Height < 0 || in.Height > maxDimension:
+		return "height"
+	case in.DurationMS < 0 || in.DurationMS > maxDurationMS:
+		return "duration_ms"
+	}
+	return ""
+}
+
+// validName - имя для показа и Content-Disposition: без путей, управляющих
+// символов и смены направления текста (ими подделывают расширение), не
+// длиннее 255 символов.
 func validName(name string) bool {
 	if name == "" || utf8.RuneCountInString(name) > maxNameLength || !utf8.ValidString(name) {
 		return false
 	}
 	return !strings.ContainsFunc(name, func(r rune) bool {
-		return r == '/' || r == '\\' || unicode.IsControl(r)
+		return r == '/' || r == '\\' || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
 	})
+}
+
+// validThumb - превью необязательно, а если есть - JPEG до 4 КБ: его декодируют
+// у всех участников без тапа, поэтому другие форматы не пускаем.
+func validThumb(thumb []byte) bool {
+	return len(thumb) == 0 || len(thumb) <= maxThumbBytes && bytes.HasPrefix(thumb, []byte{0xFF, 0xD8, 0xFF})
 }
 
 // uploadKey - ключ, под который клиент загружает файл. Имени файла в ключе нет:

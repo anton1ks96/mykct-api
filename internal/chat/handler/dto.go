@@ -8,13 +8,6 @@ import (
 	"github.com/anton1ks96/mykct-api/internal/chat/service"
 )
 
-// messagesRequest - страница истории из query-строки.
-type messagesRequest struct {
-	BeforeSeq int64 `form:"before_seq" binding:"omitempty,min=1"`
-	AfterSeq  int64 `form:"after_seq" binding:"omitempty,min=1"`
-	Limit     int   `form:"limit" binding:"omitempty,min=1,max=100"`
-}
-
 // sendMessageRequest - сообщение от клиента. Длина текста в символах
 // проверяется сервисом, здесь - только грубый предел в байтах. UUID
 // разбираются uuid.Parse: тег uuid валидатора не пускает верхний регистр, а
@@ -28,7 +21,7 @@ type sendMessageRequest struct {
 // createAttachmentRequest - заявка на вложение. Тип файла сервер выводит из
 // расширения имени, превью - base64 JPEG до 4 КБ.
 type createAttachmentRequest struct {
-	Name       string `json:"name" binding:"required,max=1024"`
+	Name       string `json:"name" binding:"required,max=255"`
 	Size       int64  `json:"size" binding:"required,min=1"`
 	Width      int    `json:"width"`
 	Height     int    `json:"height"`

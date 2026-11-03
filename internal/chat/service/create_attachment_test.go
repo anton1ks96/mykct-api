@@ -105,26 +105,39 @@ func mediaService(access *domain.ChatAccess) (*Service, *messagesStub, *attachme
 // TestCreateAttachmentValidation - имя, тип по расширению, размер и превью
 // проверяются до чата и квоты.
 func TestCreateAttachmentValidation(t *testing.T) {
+	jpegThumb := append([]byte{0xFF, 0xD8, 0xFF}, make([]byte, 4093)...)
 	for _, tc := range []struct {
-		name string
-		in   CreateAttachmentInput
-		want error
+		name  string
+		in    CreateAttachmentInput
+		want  error
+		field string // Поле в ответе для ErrInvalidAttachment
 	}{
-		{"exe", CreateAttachmentInput{Name: "virus.exe", Size: 10}, domain.ErrAttachmentTypeNotAllowed},
-		{"svg", CreateAttachmentInput{Name: "logo.svg", Size: 10}, domain.ErrAttachmentTypeNotAllowed},
-		{"без расширения", CreateAttachmentInput{Name: "README", Size: 10}, domain.ErrAttachmentTypeNotAllowed},
-		{"больше лимита", CreateAttachmentInput{Name: "video.mp4", Size: 10<<20 + 1}, domain.ErrAttachmentTooLarge},
-		{"пустой", CreateAttachmentInput{Name: "a.jpg", Size: 0}, domain.ErrInvalidAttachment},
-		{"путь в имени", CreateAttachmentInput{Name: "../a.jpg", Size: 10}, domain.ErrInvalidAttachment},
-		{"управляющий символ", CreateAttachmentInput{Name: "a\n.jpg", Size: 10}, domain.ErrInvalidAttachment},
-		{"большое превью", CreateAttachmentInput{Name: "a.jpg", Size: 10, Thumb: make([]byte, 4097)}, domain.ErrInvalidAttachment},
-		{"отрицательная ширина", CreateAttachmentInput{Name: "a.jpg", Size: 10, Width: -1}, domain.ErrInvalidAttachment},
+		{"exe", CreateAttachmentInput{Name: "virus.exe", Size: 10}, domain.ErrAttachmentTypeNotAllowed, ""},
+		{"svg", CreateAttachmentInput{Name: "logo.svg", Size: 10}, domain.ErrAttachmentTypeNotAllowed, ""},
+		{"без расширения", CreateAttachmentInput{Name: "README", Size: 10}, domain.ErrAttachmentTypeNotAllowed, ""},
+		{"больше лимита", CreateAttachmentInput{Name: "video.mp4", Size: 10<<20 + 1}, domain.ErrAttachmentTooLarge, ""},
+		{"пустой", CreateAttachmentInput{Name: "a.jpg", Size: 0}, domain.ErrInvalidAttachment, "size"},
+		{"путь в имени", CreateAttachmentInput{Name: "../a.jpg", Size: 10}, domain.ErrInvalidAttachment, "name"},
+		{"управляющий символ", CreateAttachmentInput{Name: "a\n.jpg", Size: 10}, domain.ErrInvalidAttachment, "name"},
+		{"смена направления", CreateAttachmentInput{Name: "report\u202Efdp.zip", Size: 10}, domain.ErrInvalidAttachment, "name"},
+		{"большое превью", CreateAttachmentInput{Name: "a.jpg", Size: 10, Thumb: append(jpegThumb, 0)}, domain.ErrInvalidAttachment, "thumb"},
+		{"превью не JPEG", CreateAttachmentInput{Name: "a.jpg", Size: 10, Thumb: []byte("\x89PNG")}, domain.ErrInvalidAttachment, "thumb"},
+		{"отрицательная ширина", CreateAttachmentInput{Name: "a.jpg", Size: 10, Width: -1}, domain.ErrInvalidAttachment, "width"},
+		{"превью 4 КБ", CreateAttachmentInput{Name: "a.jpg", Size: 10, Thumb: jpegThumb}, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, _, atts, _ := mediaService(chatAccess(domain.WriteMembers, true))
 
-			if _, err := svc.CreateAttachment(context.Background(), student(), tc.in); !errors.Is(err, tc.want) {
+			_, err := svc.CreateAttachment(context.Background(), student(), tc.in)
+			if !errors.Is(err, tc.want) {
 				t.Fatalf("CreateAttachment() error = %v, want %v", err, tc.want)
+			}
+			var fieldErr *domain.AttachmentFieldError
+			if tc.field != "" && (!errors.As(err, &fieldErr) || fieldErr.Field != tc.field) {
+				t.Errorf("CreateAttachment() error = %v, want field %s", err, tc.field)
+			}
+			if tc.want == nil {
+				return
 			}
 			if len(atts.reserved) != 0 {
 				t.Errorf("rejected attachment was reserved")
@@ -139,7 +152,7 @@ func TestCreateAttachmentReserves(t *testing.T) {
 	svc, _, atts, _ := mediaService(chatAccess(domain.WriteMembers, true))
 
 	upload, err := svc.CreateAttachment(context.Background(), student(), CreateAttachmentInput{
-		Name: " Фото.JPG ", Size: 1000, Width: 1280, Height: 960, Thumb: []byte{1, 2, 3},
+		Name: " Фото.JPG ", Size: 1000, Width: 1280, Height: 960, Thumb: []byte{0xFF, 0xD8, 0xFF, 0xE0},
 	})
 	if err != nil {
 		t.Fatalf("CreateAttachment() returned error: %v", err)
@@ -243,11 +256,21 @@ func TestSendMessageAttachmentNotUploaded(t *testing.T) {
 			_, err := svc.SendMessage(context.Background(), student(), SendMessageInput{
 				ChatID: access.ID, ClientID: uuid.New(), AttachmentIDs: ids,
 			})
-			if !errors.Is(err, domain.ErrAttachmentNotUploaded) {
-				t.Fatalf("SendMessage() error = %v, want ErrAttachmentNotUploaded", err)
+			var notUploaded *domain.NotUploadedError
+			if !errors.As(err, &notUploaded) || !errors.Is(err, domain.ErrAttachmentNotUploaded) {
+				t.Fatalf("SendMessage() error = %v, want NotUploadedError", err)
 			}
-			if len(messages.created) != 0 {
-				t.Errorf("message was created: %+v", messages.created)
+
+			// Названы ровно незагруженные, а загруженный не перенесён раньше времени
+			want := ids
+			if tc.extraID {
+				want = ids[1:]
+			}
+			if !slices.Equal(notUploaded.IDs, want) {
+				t.Errorf("not uploaded = %v, want %v", notUploaded.IDs, want)
+			}
+			if len(messages.created) != 0 || len(storage.promoted) != 0 {
+				t.Errorf("message created %+v, promoted %v", messages.created, storage.promoted)
 			}
 		})
 	}

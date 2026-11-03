@@ -104,6 +104,7 @@ func TestSendMessageContent(t *testing.T) {
 		{" \n ", domain.ErrEmptyMessage},
 		{"ровно10сим", nil},
 		{"одиннадцать", domain.ErrMessageTooLong},
+		{"a\x00b", domain.ErrInvalidContent},
 	} {
 		svc := newTestService(&chatsStub{access: chatAccess(domain.WriteMembers, true)}, &messagesStub{})
 

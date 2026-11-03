@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -25,11 +26,10 @@ func (s *Service) CreateAttachment(ctx context.Context, v *Viewer, in CreateAtta
 
 	// 1. Заявка: имя, тип по расширению, размер, превью
 	name := strings.TrimSpace(in.Name)
-	if !validName(name) || in.Size < 1 || len(in.Thumb) > maxThumbBytes ||
-		in.Width < 0 || in.Width > maxDimension || in.Height < 0 || in.Height > maxDimension ||
-		in.DurationMS < 0 || in.DurationMS > maxDurationMS {
-		logFailure(op, domain.ErrInvalidAttachment, "invalid attachment rejected")
-		return nil, domain.ErrInvalidAttachment
+	if field := invalidField(name, &in); field != "" {
+		err := &domain.AttachmentFieldError{Field: field}
+		logFailure(op, err, "invalid attachment rejected")
+		return nil, err
 	}
 	media, ok := mediaTypeOf(name)
 	if !ok {
@@ -109,23 +109,42 @@ func (s *Service) prepareAttachments(ctx context.Context, v *Viewer, chatID uuid
 	if err != nil {
 		return err
 	}
-	if len(atts) != len(ids) {
-		return domain.ErrAttachmentNotUploaded
-	}
 
+	// 1. Все файлы на месте и ровно заявленного размера - до переноса любого:
+	// клиент сразу узнает обо всех незагруженных, а перенесённые не повиснут.
+	// Политика и так не пустила бы другой размер, проверка - на всякий случай
+	byID := make(map[uuid.UUID]*domain.Attachment, len(atts))
 	for i := range atts {
-		att := &atts[i]
+		byID[atts[i].ID] = &atts[i]
+	}
+	var missing []uuid.UUID
+	for _, id := range ids {
+		att, ok := byID[id]
+		if !ok {
+			missing = append(missing, id)
+			continue
+		}
 		if att.Status == domain.AttachmentReady {
 			continue
 		}
 
-		// Политика уже не пустила бы другой размер, проверка - на всякий случай
 		size, err := s.storage.Size(ctx, att.StorageKey)
-		if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrAttachmentNotUploaded), err == nil && size != att.Size:
+			missing = append(missing, id)
+		case err != nil:
 			return err
 		}
-		if size != att.Size {
-			return domain.ErrAttachmentNotUploaded
+	}
+	if len(missing) > 0 {
+		return &domain.NotUploadedError{IDs: missing}
+	}
+
+	// 2. Перенос в постоянные ключи
+	for i := range atts {
+		att := &atts[i]
+		if att.Status == domain.AttachmentReady {
+			continue
 		}
 
 		key := fileKey(chatID, att.ID)

@@ -217,10 +217,10 @@ func (r *MessageRepository) List(ctx context.Context, chatID uuid.UUID, q domain
 		args  []any
 	)
 	switch {
-	case q.AfterSeq > 0:
+	case q.AfterSeq != nil:
 		query = `SELECT ` + messageColumns + ` FROM chat_messages
 			WHERE chat_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`
-		args = []any{chatID, q.AfterSeq, q.Limit + 1}
+		args = []any{chatID, *q.AfterSeq, q.Limit + 1}
 	case q.BeforeSeq > 0:
 		query = `SELECT ` + messageColumns + ` FROM chat_messages
 			WHERE chat_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3`
@@ -241,7 +241,7 @@ func (r *MessageRepository) List(ctx context.Context, chatID uuid.UUID, q domain
 	if page.HasMore {
 		rows = rows[:q.Limit]
 	}
-	if q.AfterSeq <= 0 {
+	if q.AfterSeq == nil {
 		slices.Reverse(rows)
 	}
 

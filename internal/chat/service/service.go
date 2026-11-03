@@ -89,6 +89,7 @@ func logFailure(op *logger.LogOp, err error, msg string) {
 		errors.Is(err, domain.ErrMessageNotFound),
 		errors.Is(err, domain.ErrEmptyMessage),
 		errors.Is(err, domain.ErrMessageTooLong),
+		errors.Is(err, domain.ErrInvalidContent),
 		errors.Is(err, domain.ErrAttachmentTypeNotAllowed),
 		errors.Is(err, domain.ErrAttachmentTooLarge),
 		errors.Is(err, domain.ErrInvalidAttachment),

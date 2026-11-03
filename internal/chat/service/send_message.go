@@ -27,9 +27,14 @@ func (s *Service) SendMessage(ctx context.Context, v *Viewer, in SendMessageInpu
 		logFailure(op, domain.ErrMessageTooLong, "long message rejected")
 		return nil, domain.ErrMessageTooLong
 	}
+	if strings.ContainsRune(content, 0) {
+		logFailure(op, domain.ErrInvalidContent, "message with NUL rejected")
+		return nil, domain.ErrInvalidContent
+	}
 	if len(in.AttachmentIDs) > maxAttachments {
-		logFailure(op, domain.ErrInvalidAttachment, "too many attachments")
-		return nil, domain.ErrInvalidAttachment
+		err := &domain.AttachmentFieldError{Field: "attachment_ids"}
+		logFailure(op, err, "too many attachments")
+		return nil, err
 	}
 
 	// 2. Участие и право писать

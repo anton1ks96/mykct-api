@@ -60,9 +60,10 @@ func (s *streamChats) Cursors(context.Context, string, bool) ([]domain.ChatCurso
 	return []domain.ChatCursor{{ChatID: s.chat, LastSeq: 0}}, nil
 }
 
-// streamMessages нумерует сообщения подряд.
+// streamMessages нумерует сообщения подряд и запоминает запрос истории.
 type streamMessages struct {
-	seq int64
+	seq   int64
+	query domain.MessageQuery
 }
 
 func (s *streamMessages) Create(_ context.Context, msg *domain.Message, _ []uuid.UUID) (*domain.Message, bool, error) {
@@ -95,7 +96,8 @@ func (streamAttachments) ByMessages(context.Context, []domain.MessageKey) ([]dom
 
 func (streamAttachments) DeleteExpired(context.Context, time.Time) ([]string, error) { return nil, nil }
 
-func (s *streamMessages) List(context.Context, uuid.UUID, domain.MessageQuery) (*domain.MessagePage, error) {
+func (s *streamMessages) List(_ context.Context, _ uuid.UUID, q domain.MessageQuery) (*domain.MessagePage, error) {
+	s.query = q
 	return &domain.MessagePage{}, nil
 }
 

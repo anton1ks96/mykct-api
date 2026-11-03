@@ -16,6 +16,8 @@ var (
 	ErrEmptyMessage = errors.New("message is empty")
 	// ErrMessageTooLong - текст длиннее CHAT_MESSAGE_MAX_LENGTH.
 	ErrMessageTooLong = errors.New("message is too long")
+	// ErrInvalidContent - в тексте NUL: PostgreSQL такой текст не хранит.
+	ErrInvalidContent = errors.New("message contains NUL")
 	// ErrAttachmentTypeNotAllowed - расширение файла не из списка разрешённых.
 	ErrAttachmentTypeNotAllowed = errors.New("attachment type is not allowed")
 	// ErrAttachmentTooLarge - файл больше CHAT_MEDIA_MAX_FILE_MB.
