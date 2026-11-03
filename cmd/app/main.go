@@ -50,10 +50,12 @@ import (
 )
 
 // Поток событий чатов: буфер на поток и heartbeat. Клиент ждёт данных 30 с,
-// ping раз в 15 с держит поток живым и через прокси.
+// ping раз в 15 с держит поток живым и через прокси. Push о сообщениях шлют
+// несколько воркеров: один медленный ответ FCM не копит очередь.
 const (
 	chatStreamBuffer = 64
 	chatStreamPing   = 15 * time.Second
+	chatPushWorkers  = 4
 )
 
 // main - точка входа. Весь DI собирается здесь, в порядке зависимостей.
@@ -228,12 +230,18 @@ func main() {
 		postgres.RunCleanup(workerCtx, cfg.Postgres.CleanupInterval, cleaners...)
 	}()
 
+	// Push гасят после HTTP: запросы, которые ещё дренируются при остановке,
+	// тоже ставят их в очередь
+	pushCtx, stopPushes := context.WithCancel(context.Background())
+	defer stopPushes()
 	if cfg.Chat.Enabled && chatNotifier != nil {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			chatSvc.RunPushDispatcher(workerCtx)
-		}()
+		for range chatPushWorkers {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				chatSvc.RunPushDispatcher(pushCtx)
+			}()
+		}
 	}
 
 	// Воркеры гаснут вместе с фичей: ходить на портал ради выключенного незачем
@@ -282,6 +290,7 @@ func main() {
 		if err := srv.Stop(shutdownCtx); err != nil {
 			logger.Warn().Err(err).Msg("HTTP server did not drain gracefully")
 		}
+		stopPushes()
 	}()
 	go func() {
 		defer stopping.Done()

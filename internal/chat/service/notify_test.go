@@ -110,3 +110,25 @@ func TestPushBody(t *testing.T) {
 		}
 	}
 }
+
+// TestDispatcherDrainsOnStop - остановленный диспетчер дорассылает очередь,
+// а не бросает её: туда ещё пишут запросы, которые дренируются.
+func TestDispatcherDrainsOnStop(t *testing.T) {
+	access := chatAccess(domain.WriteMembers, true)
+	notifier := &notifierStub{calls: make(chan notifierCall, pushQueueSize)}
+	svc := NewService(&chatsStub{access: access, members: []string{"i25s0001", "i25s0002"}}, &messagesStub{},
+		&attachmentsStub{}, &storageStub{}, hub.New(8, 5), notifier, testConfig)
+
+	const queued = 8
+	for seq := range queued {
+		svc.enqueuePush(&access.Chat, &domain.Message{ChatID: access.ID, Seq: int64(seq + 1), SenderID: "i25s0001"})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	svc.RunPushDispatcher(ctx)
+
+	if got := len(notifier.calls); got != queued {
+		t.Errorf("pushes sent = %d, want all %d queued", got, queued)
+	}
+}

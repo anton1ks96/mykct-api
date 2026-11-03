@@ -18,7 +18,7 @@ const (
 	pushChatMessage = "chat_message"
 	pushChannel     = "chat"
 	pushBodyLength  = 150
-	pushTimeout     = 30 * time.Second
+	pushTimeout     = 10 * time.Second
 	pushQueueSize   = 256
 )
 
@@ -50,20 +50,37 @@ func (s *Service) enqueuePush(chat *domain.Chat, msg *domain.Message) {
 }
 
 // RunPushDispatcher рассылает уведомления о новых сообщениях, пока не отменят
-// контекст. Без рассылки (нет ключа Firebase) сразу выходит.
+// контекст, а потом дорассылает очередь. Начатая рассылка отменой не рвётся,
+// её держит pushTimeout. Воркеров может быть несколько на одной очереди. Без
+// рассылки (нет ключа Firebase) сразу выходит.
 func (s *Service) RunPushDispatcher(ctx context.Context) {
 	if s.notifier == nil {
 		return
 	}
 
-	log.Info().Msg("chat push dispatcher started")
+	jobCtx := context.WithoutCancel(ctx)
+	log.Debug().Msg("chat push dispatcher started")
 	for {
 		select {
 		case <-ctx.Done():
-			log.Info().Int("dropped", len(s.pushes)).Msg("chat push dispatcher stopped")
+			s.drainPushes(jobCtx)
 			return
 		case job := <-s.pushes:
+			s.notify(jobCtx, job)
+		}
+	}
+}
+
+// drainPushes рассылает то, что успели поставить в очередь до остановки:
+// процесс ещё ждёт воркеров SHUTDOWN_TIMEOUT.
+func (s *Service) drainPushes(ctx context.Context) {
+	for sent := 0; ; sent++ {
+		select {
+		case job := <-s.pushes:
 			s.notify(ctx, job)
+		default:
+			log.Debug().Int("drained", sent).Msg("chat push dispatcher stopped")
+			return
 		}
 	}
 }
