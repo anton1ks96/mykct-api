@@ -327,6 +327,10 @@ func setFromEnv(cfg *Config) error {
 		return fmt.Errorf("invalid AUTH_REFRESH_TOKEN_TTL: %w", err)
 	}
 	cfg.Auth.TestMode = getEnvAsBool("AUTH_TEST_MODE", false)
+	// В тестовом режиме любой логин admin... - администратор всех чатов
+	if cfg.Auth.TestMode && cfg.Sentry.Environment == "production" {
+		return fmt.Errorf("AUTH_TEST_MODE=true is not allowed with SENTRY_ENVIRONMENT=production")
+	}
 
 	// LDAP. В тестовом режиме каталог не нужен, поэтому URL обязателен только без него
 	cfg.LDAP.URL = os.Getenv("LDAP_URL")

@@ -172,3 +172,20 @@ func TestLeaderboardZeroDelayRejected(t *testing.T) {
 		t.Error("setFromEnv() accepted a zero student delay")
 	}
 }
+
+// TestTestModeRefusedInProduction - тестовый вход даёт любому логину admin...
+// права администратора, в проде сервис с ним не стартует.
+func TestTestModeRefusedInProduction(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("SENTRY_ENVIRONMENT", "production")
+
+	var cfg Config
+	if err := setFromEnv(&cfg); err == nil {
+		t.Error("setFromEnv() accepted AUTH_TEST_MODE in production")
+	}
+
+	t.Setenv("SENTRY_ENVIRONMENT", "development")
+	if err := setFromEnv(&cfg); err != nil {
+		t.Errorf("setFromEnv() in development returned error: %v", err)
+	}
+}
