@@ -171,19 +171,19 @@ type messagesResponse struct {
 func newMessagesResponse(page *domain.MessagePage) messagesResponse {
 	resp := messagesResponse{Messages: make([]any, 0, len(page.Messages)), HasMore: page.HasMore}
 	for i := range page.Messages {
-		msg := &page.Messages[i]
-		if msg.Deleted() {
-			resp.Messages = append(resp.Messages, tombstoneResponse{
-				ChatID:  msg.ChatID.String(),
-				Seq:     msg.Seq,
-				Deleted: true,
-			})
-			continue
-		}
-		resp.Messages = append(resp.Messages, newMessageResponse(msg))
+		resp.Messages = append(resp.Messages, newMessageOrTombstone(&page.Messages[i]))
 	}
 
 	return resp
+}
+
+// newMessageOrTombstone переводит сообщение в ответ, удалённое - в надгробие:
+// так его видят и история, и повтор отправки после удаления.
+func newMessageOrTombstone(msg *domain.Message) any {
+	if msg.Deleted() {
+		return tombstoneResponse{ChatID: msg.ChatID.String(), Seq: msg.Seq, Deleted: true}
+	}
+	return newMessageResponse(msg)
 }
 
 // newMessageResponse переводит сообщение в ответ.

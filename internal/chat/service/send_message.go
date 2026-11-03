@@ -43,7 +43,8 @@ func (s *Service) SendMessage(ctx context.Context, v *Viewer, in SendMessageInpu
 		return nil, domain.ErrReadOnly
 	}
 
-	// 3. Повтор отдаётся до проверки вложений: они уже прикреплены
+	// 3. Повтор отдаётся до проверки вложений: они уже прикреплены. Удалённое
+	// отдаётся без вложений, хендлер ответит надгробием
 	existing, err := s.messages.FindByClientID(ctx, chat.ID, v.ID, in.ClientID)
 	if err == nil {
 		if err := s.withAttachments(ctx, []*domain.Message{existing}); err != nil {
@@ -75,18 +76,28 @@ func (s *Service) SendMessage(ctx context.Context, v *Viewer, in SendMessageInpu
 		logFailure(op, err, "failed to store message")
 		return nil, fmt.Errorf("failed to store message: %w", err)
 	}
-	if err := s.withAttachments(ctx, []*domain.Message{msg}); err != nil {
-		return nil, fmt.Errorf("failed to load attachments: %w", err)
+
+	// 6. Сообщение уже в базе: обрыв клиента дальше ничего не отменяет, а сбой
+	// подгрузки вложений не отменяет рассылку
+	ctx = context.WithoutCancel(ctx)
+	var loadErr error
+	if len(in.AttachmentIDs) > 0 || !isNew {
+		loadErr = s.withAttachments(ctx, []*domain.Message{msg})
 	}
 
 	op.Info().Str("chat_id", chat.ID.String()).Int64("seq", msg.Seq).Bool("new", isNew).
 		Int("attachments", len(msg.Attachments)).Msg("message sent")
 
-	// 6. Событие и уведомление - после коммита и только для новой вставки:
-	// о повторе уже разослано
+	// 7. Событие, отметка прочтения на других устройствах отправителя и
+	// уведомление - только для новой вставки: о повторе уже разослано
 	if isNew {
 		s.events.Publish(msg.ChatID, domain.Event{Type: domain.EventMessage, ChatID: msg.ChatID, Seq: msg.Seq, Message: msg})
+		s.events.PublishToUser(v.ID, domain.Event{Type: domain.EventRead, ChatID: msg.ChatID, Seq: msg.Seq})
 		s.enqueuePush(chat, msg)
+	}
+	if loadErr != nil {
+		op.Failed(loadErr).Str("chat_id", chat.ID.String()).Int64("seq", msg.Seq).Msg("failed to load attachments")
+		return nil, fmt.Errorf("failed to load attachments: %w", loadErr)
 	}
 
 	return msg, nil

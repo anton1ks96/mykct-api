@@ -162,7 +162,7 @@ func (h *Handler) sendMessage(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, newMessageResponse(msg))
+	c.JSON(http.StatusOK, newMessageOrTombstone(msg))
 }
 
 // deleteMessage помечает сообщение удалённым; только администратор.
