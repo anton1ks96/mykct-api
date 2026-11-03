@@ -41,11 +41,16 @@ func TestReserveQuotaWindows(t *testing.T) {
 	now := time.Now().UTC()
 	quota := domain.Quota{DayBytes: 100, WeekBytes: 150}
 
-	// Три дня назад: в неделе считается, в сутках нет
+	// Отправлено три дня назад: в неделе считается, в сутках нет
 	old := now.Add(-72 * time.Hour)
-	if err := repo.Reserve(ctx, newAttachment(chatID, "a", 80, old), quota, old); err != nil {
+	sent := newAttachment(chatID, "a", 80, old)
+	if err := repo.Reserve(ctx, sent, quota, old); err != nil {
 		t.Fatalf("Reserve() old returned error: %v", err)
 	}
+	db.MustExec(`INSERT INTO chat_messages (chat_id, seq, client_id, sender_id, sender_name, content, created_at)
+		VALUES ($1, 1, $2, 'a', 'Студент a', '', $3)`, chatID, uuid.New(), old)
+	db.MustExec(`UPDATE chat_attachments SET status = 'ready', message_seq = 1, position = 1, expires_at = NULL
+		WHERE id = $1`, sent.ID)
 	if err := repo.Reserve(ctx, newAttachment(chatID, "a", 60, now), quota, now); err != nil {
 		t.Fatalf("Reserve() returned error: %v", err)
 	}
@@ -185,11 +190,40 @@ func TestFindUnboundAndDeleteExpired(t *testing.T) {
 		t.Errorf("FindUnbound() = %+v, want only the live own attachment", found)
 	}
 
-	keys, err := repo.DeleteExpired(ctx, now)
-	if err != nil {
-		t.Fatalf("DeleteExpired() returned error: %v", err)
+	expired, err := repo.ListExpired(ctx, now, 10)
+	if err != nil || len(expired) != 1 || expired[0].ID != stale.ID {
+		t.Fatalf("ListExpired() = %+v, %v; want only the stale one", expired, err)
 	}
-	if len(keys) != 1 || keys[0] != stale.StorageKey {
-		t.Errorf("DeleteExpired() = %v, want [%s]", keys, stale.StorageKey)
+
+	// Удаляются только всё ещё брошенные: живое из списка не трогается
+	deleted, err := repo.DeleteExpired(ctx, []uuid.UUID{stale.ID, live.ID}, now)
+	if err != nil || deleted != 1 {
+		t.Fatalf("DeleteExpired() = %d, %v; want 1", deleted, err)
+	}
+	if left, _ := repo.ListExpired(ctx, now.Add(2*time.Hour), 10); len(left) != 2 {
+		t.Errorf("after cleanup expired later = %+v, want live and foreign", left)
+	}
+
+	var notUploaded *domain.NotUploadedError
+	if err := repo.MarkReady(ctx, stale.ID, "chat/x"); !errors.As(err, &notUploaded) || notUploaded.IDs[0] != stale.ID {
+		t.Errorf("MarkReady() of a deleted row = %v, want NotUploadedError", err)
+	}
+}
+
+// TestReserveIgnoresExpired - брошенная заявка перестаёт занимать квоту в свой
+// срок, ещё до чистки.
+func TestReserveIgnoresExpired(t *testing.T) {
+	_, db, chatID := newGroupChat(t)
+	repo := NewAttachmentRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	quota := domain.Quota{DayBytes: 100, WeekBytes: 100}
+
+	abandoned := now.Add(-2 * time.Hour)
+	if err := repo.Reserve(ctx, newAttachment(chatID, "a", 80, abandoned), quota, abandoned); err != nil {
+		t.Fatalf("Reserve() abandoned returned error: %v", err)
+	}
+	if err := repo.Reserve(ctx, newAttachment(chatID, "a", 60, now), quota, now); err != nil {
+		t.Errorf("Reserve() after the abandoned one expired = %v, want it to fit", err)
 	}
 }

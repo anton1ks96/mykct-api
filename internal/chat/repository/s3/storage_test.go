@@ -52,8 +52,14 @@ func newStorage(t *testing.T) *Storage {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := clients.EnsureBucket(ctx, "us-east-1"); err != nil {
+	if err := clients.EnsureBucket(ctx, "us-east-1", "upload/"); err != nil {
 		t.Fatalf("EnsureBucket() returned error: %v", err)
+	}
+
+	rules, err := clients.Internal.GetBucketLifecycle(ctx, testBucket)
+	if err != nil || len(rules.Rules) != 1 || rules.Rules[0].RuleFilter.Prefix != "upload/" ||
+		rules.Rules[0].Expiration.Days != 1 {
+		t.Fatalf("bucket lifecycle = %+v, %v; want upload/ expiring in a day", rules, err)
 	}
 
 	return NewStorage(clients)
@@ -130,11 +136,14 @@ func TestUploadPolicyAndDownload(t *testing.T) {
 	}
 
 	final := "chat/test/" + uuid.NewString()
-	if err := storage.Promote(ctx, key, final); err != nil {
-		t.Fatalf("Promote() returned error: %v", err)
+	if err := storage.Copy(ctx, key, final); err != nil {
+		t.Fatalf("Copy() returned error: %v", err)
 	}
-	if _, err := storage.Size(ctx, key); !errors.Is(err, domain.ErrAttachmentNotUploaded) {
-		t.Errorf("upload key after Promote() = %v, want ErrAttachmentNotUploaded", err)
+	if size, err := storage.Size(ctx, key); err != nil || size != int64(len(content)) {
+		t.Errorf("upload key after Copy() = %d, %v; want it kept until marked", size, err)
+	}
+	if err := storage.Copy(ctx, "upload/test/missing", final); !errors.Is(err, domain.ErrAttachmentNotUploaded) {
+		t.Errorf("Copy() of a missing key = %v, want ErrAttachmentNotUploaded", err)
 	}
 
 	url, err := storage.PresignDownload(ctx, final, "image/jpeg", `inline; filename*=UTF-8''%D1%84.jpg`, time.Minute)
@@ -155,7 +164,7 @@ func TestUploadPolicyAndDownload(t *testing.T) {
 		t.Errorf("download headers: Content-Type %q, Content-Disposition %q", ct, cd)
 	}
 
-	if err := storage.Remove(ctx, []string{final, "chat/test/missing"}); err != nil {
+	if err := storage.Remove(ctx, []string{final, key, "chat/test/missing"}); err != nil {
 		t.Fatalf("Remove() returned error: %v", err)
 	}
 	if _, err := storage.Size(ctx, final); !errors.Is(err, domain.ErrAttachmentNotUploaded) {

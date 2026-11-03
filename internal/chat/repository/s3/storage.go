@@ -68,12 +68,9 @@ func (s *Storage) Size(ctx context.Context, key string) (int64, error) {
 	return info.Size, nil
 }
 
-// Promote копирует объект в постоянный ключ и удаляет загрузочный. Сбой
-// удаления не ошибка: файл уже на месте, а загрузочный ключ просто занимает
-// место.
-func (s *Storage) Promote(ctx context.Context, from, to string) error {
-	op := logger.NewLogOp(ctx, log, "Promote")
-
+// Copy копирует объект в постоянный ключ. Загрузочный остаётся: его удаляют
+// после отметки в базе, иначе сбой между шагами терял бы файл.
+func (s *Storage) Copy(ctx context.Context, from, to string) error {
 	_, err := s.clients.Internal.CopyObject(ctx,
 		minio.CopyDestOptions{Bucket: s.clients.Bucket, Object: to},
 		minio.CopySrcOptions{Bucket: s.clients.Bucket, Object: from})
@@ -81,12 +78,8 @@ func (s *Storage) Promote(ctx context.Context, from, to string) error {
 		if minio.ToErrorResponse(err).Code == minio.NoSuchKey {
 			return domain.ErrAttachmentNotUploaded
 		}
-		op.Failed(err).Str("key", from).Msg("failed to copy object")
+		logger.NewLogOp(ctx, log, "Copy").Failed(err).Str("key", from).Msg("failed to copy object")
 		return fmt.Errorf("failed to copy object: %w", err)
-	}
-
-	if err := s.clients.Internal.RemoveObject(ctx, s.clients.Bucket, from, minio.RemoveObjectOptions{}); err != nil {
-		op.Warn().Err(err).Str("key", from).Msg("failed to remove upload object")
 	}
 
 	return nil

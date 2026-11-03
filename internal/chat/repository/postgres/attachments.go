@@ -109,13 +109,16 @@ func (r *AttachmentRepository) Reserve(ctx context.Context, att *domain.Attachme
 			return fmt.Errorf("failed to lock quota: %w", err)
 		}
 
+		// Брошенная заявка перестаёт занимать квоту в свой срок, а не при
+		// проходе чистки
 		var used quotaUsage
 		err := tx.GetContext(ctx, &used, `
 			SELECT COALESCE(SUM(size) FILTER (WHERE created_at > $2), 0) AS day,
 				COALESCE(SUM(size), 0) AS week
 			FROM chat_attachments
-			WHERE uploader_id = $1 AND created_at > $3`,
-			att.UploaderID, now.Add(-24*time.Hour), now.Add(-7*24*time.Hour))
+			WHERE uploader_id = $1 AND created_at > $3
+				AND (message_seq IS NOT NULL OR expires_at > $4)`,
+			att.UploaderID, now.Add(-24*time.Hour), now.Add(-7*24*time.Hour), now)
 		if err != nil {
 			op.Failed(err).Str("user_id", att.UploaderID).Msg("failed to count quota")
 			return fmt.Errorf("failed to count quota: %w", err)
@@ -179,11 +182,17 @@ func (r *AttachmentRepository) FindUnbound(
 func (r *AttachmentRepository) MarkReady(ctx context.Context, id uuid.UUID, storageKey string) error {
 	op := logger.NewLogOp(ctx, log, "MarkReady")
 
-	if _, err := r.db.ExecContext(ctx,
+	res, err := r.db.ExecContext(ctx,
 		`UPDATE chat_attachments SET status = $2, storage_key = $3 WHERE id = $1 AND message_seq IS NULL`,
-		id, domain.AttachmentReady, storageKey); err != nil {
+		id, domain.AttachmentReady, storageKey)
+	if err != nil {
 		op.Failed(err).Str("attachment_id", id.String()).Msg("failed to mark attachment ready")
 		return fmt.Errorf("failed to mark attachment ready: %w", err)
+	}
+
+	// Строку вычистили или её уже отправил параллельный запрос
+	if updated, _ := res.RowsAffected(); updated == 0 {
+		return &domain.NotUploadedError{IDs: []uuid.UUID{id}}
 	}
 
 	return nil
@@ -220,20 +229,37 @@ func (r *AttachmentRepository) ByMessages(ctx context.Context, keys []domain.Mes
 	return attachments(rows), nil
 }
 
-// DeleteExpired удаляет неотправленные просроченные вложения и возвращает ключи
-// их файлов: сами файлы удаляет уже сервис.
-func (r *AttachmentRepository) DeleteExpired(ctx context.Context, now time.Time) ([]string, error) {
-	var keys []string
-	err := r.db.SelectContext(ctx, &keys, `
-		DELETE FROM chat_attachments
+// ListExpired возвращает до limit неотправленных просроченных вложений, начиная
+// с самых старых.
+func (r *AttachmentRepository) ListExpired(ctx context.Context, now time.Time, limit int) ([]domain.Attachment, error) {
+	query := `SELECT ` + attachmentColumns + `
+		FROM chat_attachments
 		WHERE message_seq IS NULL AND expires_at <= $1
-		RETURNING storage_key`, now)
-	if err != nil {
-		logger.NewLogOp(ctx, log, "DeleteExpired").Failed(err).Msg("failed to delete expired attachments")
-		return nil, fmt.Errorf("failed to delete expired attachments: %w", err)
+		ORDER BY expires_at
+		LIMIT $2`
+
+	var rows []attachmentRow
+	if err := r.db.SelectContext(ctx, &rows, query, now, limit); err != nil {
+		logger.NewLogOp(ctx, log, "ListExpired").Failed(err).Msg("failed to list expired attachments")
+		return nil, fmt.Errorf("failed to list expired attachments: %w", err)
 	}
 
-	return keys, nil
+	return attachments(rows), nil
+}
+
+// DeleteExpired удаляет вложения из ids, если они всё ещё не отправлены и
+// просрочены: файлы сервис удалил до этого.
+func (r *AttachmentRepository) DeleteExpired(ctx context.Context, ids []uuid.UUID, now time.Time) (int64, error) {
+	res, err := r.db.ExecContext(ctx, `
+		DELETE FROM chat_attachments
+		WHERE id = ANY($1::uuid[]) AND message_seq IS NULL AND expires_at <= $2`, uuidStrings(ids), now)
+	if err != nil {
+		logger.NewLogOp(ctx, log, "DeleteExpired").Failed(err).Msg("failed to delete expired attachments")
+		return 0, fmt.Errorf("failed to delete expired attachments: %w", err)
+	}
+
+	deleted, _ := res.RowsAffected()
+	return deleted, nil
 }
 
 // attachments переводит строки в доменные модели.

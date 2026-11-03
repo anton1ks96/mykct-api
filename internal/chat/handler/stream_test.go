@@ -94,7 +94,13 @@ func (streamAttachments) ByMessages(context.Context, []domain.MessageKey) ([]dom
 	return nil, nil
 }
 
-func (streamAttachments) DeleteExpired(context.Context, time.Time) ([]string, error) { return nil, nil }
+func (streamAttachments) ListExpired(context.Context, time.Time, int) ([]domain.Attachment, error) {
+	return nil, nil
+}
+
+func (streamAttachments) DeleteExpired(context.Context, []uuid.UUID, time.Time) (int64, error) {
+	return 0, nil
+}
 
 func (s *streamMessages) List(_ context.Context, _ uuid.UUID, q domain.MessageQuery) (*domain.MessagePage, error) {
 	s.query = q

@@ -9,6 +9,7 @@ import (
 
 	"github.com/anton1ks96/mykct-api/internal/chat/domain"
 	"github.com/anton1ks96/mykct-api/pkg/logger"
+	"github.com/google/uuid"
 )
 
 // SendMessage добавляет сообщение в чат. Повтор с тем же client_id отдаёт уже
@@ -50,11 +51,8 @@ func (s *Service) SendMessage(ctx context.Context, v *Viewer, in SendMessageInpu
 
 	// 3. Повтор отдаётся до проверки вложений: они уже прикреплены. Удалённое
 	// отдаётся без вложений, хендлер ответит надгробием
-	existing, err := s.messages.FindByClientID(ctx, chat.ID, v.ID, in.ClientID)
+	existing, err := s.repeated(ctx, chat.ID, v.ID, in.ClientID)
 	if err == nil {
-		if err := s.withAttachments(ctx, []*domain.Message{existing}); err != nil {
-			return nil, fmt.Errorf("failed to load attachments: %w", err)
-		}
 		op.Debug().Str("chat_id", chat.ID.String()).Int64("seq", existing.Seq).Msg("message repeated")
 		return existing, nil
 	}
@@ -62,8 +60,14 @@ func (s *Service) SendMessage(ctx context.Context, v *Viewer, in SendMessageInpu
 		return nil, fmt.Errorf("failed to check repeated message: %w", err)
 	}
 
-	// 4. Файлы: загружены ровно заявленного размера и перенесены в постоянные ключи
+	// 4. Файлы: загружены ровно заявленного размера и перенесены в постоянные
+	// ключи. Не нашлись - их мог уже отправить параллельный запрос с этим client_id
 	if err := s.prepareAttachments(ctx, v, chat.ID, in.AttachmentIDs); err != nil {
+		if errors.Is(err, domain.ErrAttachmentNotUploaded) {
+			if existing, findErr := s.repeated(ctx, chat.ID, v.ID, in.ClientID); findErr == nil {
+				return existing, nil
+			}
+		}
 		logFailure(op, err, "attachments are not ready")
 		return nil, err
 	}
@@ -105,5 +109,18 @@ func (s *Service) SendMessage(ctx context.Context, v *Viewer, in SendMessageInpu
 		return nil, fmt.Errorf("failed to load attachments: %w", loadErr)
 	}
 
+	return msg, nil
+}
+
+// repeated отдаёт уже отправленное сообщение с этим client_id вместе с
+// вложениями; нет такого - domain.ErrMessageNotFound.
+func (s *Service) repeated(ctx context.Context, chatID uuid.UUID, senderID string, clientID uuid.UUID) (*domain.Message, error) {
+	msg, err := s.messages.FindByClientID(ctx, chatID, senderID, clientID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.withAttachments(ctx, []*domain.Message{msg}); err != nil {
+		return nil, fmt.Errorf("failed to load attachments: %w", err)
+	}
 	return msg, nil
 }

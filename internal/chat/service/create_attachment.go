@@ -19,6 +19,10 @@ const (
 	attachmentTTL = time.Hour
 )
 
+// cleanupBatch - сколько брошенных вложений чистит один проход: остальные
+// возьмёт следующий.
+const cleanupBatch = 500
+
 // CreateAttachment заводит вложение и выдаёт форму загрузки прямо в хранилище.
 // Квота считается здесь, по заявленному размеру, - до того как байты пошли.
 func (s *Service) CreateAttachment(ctx context.Context, v *Viewer, in CreateAttachmentInput) (*AttachmentUpload, error) {
@@ -140,7 +144,10 @@ func (s *Service) prepareAttachments(ctx context.Context, v *Viewer, chatID uuid
 		return &domain.NotUploadedError{IDs: missing}
 	}
 
-	// 2. Перенос в постоянные ключи
+	// 2. Перенос: копия в постоянный ключ, отметка в базе и только потом
+	// удаление загрузочного. Сбой между шагами повторяется с начала: файл ещё
+	// лежит под загрузочным ключом
+	var uploads []string
 	for i := range atts {
 		att := &atts[i]
 		if att.Status == domain.AttachmentReady {
@@ -148,12 +155,18 @@ func (s *Service) prepareAttachments(ctx context.Context, v *Viewer, chatID uuid
 		}
 
 		key := fileKey(chatID, att.ID)
-		if err := s.storage.Promote(ctx, att.StorageKey, key); err != nil {
+		if err := s.storage.Copy(ctx, att.StorageKey, key); err != nil {
 			return err
 		}
 		if err := s.attachments.MarkReady(ctx, att.ID, key); err != nil {
 			return err
 		}
+		uploads = append(uploads, att.StorageKey)
+	}
+
+	// Не удалилось - уберёт правило бакета на UploadPrefix
+	if err := s.storage.Remove(context.WithoutCancel(ctx), uploads); err != nil {
+		logger.NewLogOp(ctx, log, "prepareAttachments").Warn().Err(err).Msg("failed to remove upload objects")
 	}
 
 	return nil
@@ -198,18 +211,31 @@ func (s *Service) withAttachments(ctx context.Context, msgs []*domain.Message) e
 	return nil
 }
 
-// DeleteExpired удаляет брошенные вложения: строки и файлы. Реализует
-// postgres.ExpiryCleaner - зовётся воркером чистки.
+// DeleteExpired удаляет брошенные вложения: сначала файлы, потом строки. В
+// обратном порядке сбой хранилища оставил бы файл без строки навсегда, а так
+// строку возьмёт следующий проход. Реализует postgres.ExpiryCleaner.
 func (s *Service) DeleteExpired(ctx context.Context) (int64, error) {
-	keys, err := s.attachments.DeleteExpired(ctx, s.now())
-	if err != nil {
+	now := s.now()
+	atts, err := s.attachments.ListExpired(ctx, now, cleanupBatch)
+	if err != nil || len(atts) == 0 {
 		return 0, err
 	}
 
-	// Строки уже удалены: несостоявшееся удаление файла только занимает место
+	// Загрузочный ключ - всегда: после переноса по живой ещё форме его могли
+	// залить заново
+	keys := make([]string, 0, 2*len(atts))
+	ids := make([]uuid.UUID, 0, len(atts))
+	for i := range atts {
+		att := &atts[i]
+		keys = append(keys, att.StorageKey)
+		if upload := uploadKey(att.ChatID, att.ID); upload != att.StorageKey {
+			keys = append(keys, upload)
+		}
+		ids = append(ids, att.ID)
+	}
 	if err := s.storage.Remove(ctx, keys); err != nil {
-		logger.NewLogOp(ctx, log, "DeleteExpired").Warn().Err(err).Msg("failed to remove abandoned files")
+		return 0, fmt.Errorf("failed to remove abandoned files: %w", err)
 	}
 
-	return int64(len(keys)), nil
+	return s.attachments.DeleteExpired(ctx, ids, now)
 }

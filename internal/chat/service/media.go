@@ -94,10 +94,14 @@ func validThumb(thumb []byte) bool {
 	return len(thumb) == 0 || len(thumb) <= maxThumbBytes && bytes.HasPrefix(thumb, []byte{0xFF, 0xD8, 0xFF})
 }
 
+// UploadPrefix - префикс загрузочных ключей. После отправки или брошенной
+// заявки объекты под ним не нужны, и бакет удаляет их сам через сутки.
+const UploadPrefix = "upload/"
+
 // uploadKey - ключ, под который клиент загружает файл. Имени файла в ключе нет:
 // его не надо ни экранировать, ни проверять.
 func uploadKey(chatID, id uuid.UUID) string {
-	return "upload/" + chatID.String() + "/" + id.String()
+	return UploadPrefix + chatID.String() + "/" + id.String()
 }
 
 // fileKey - постоянный ключ файла после отправки сообщения.

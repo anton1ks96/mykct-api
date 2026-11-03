@@ -19,8 +19,10 @@ type attachmentsStub struct {
 	quota    domain.Quota
 	unbound  []domain.Attachment
 	ready    map[uuid.UUID]string
+	markErr  error // Ответ MarkReady вместо отметки
 	bound    []domain.Attachment
-	expired  []string
+	expired  []domain.Attachment
+	deleted  []uuid.UUID
 }
 
 func (s *attachmentsStub) Reserve(_ context.Context, att *domain.Attachment, quota domain.Quota, _ time.Time) error {
@@ -40,6 +42,9 @@ func (s *attachmentsStub) FindUnbound(_ context.Context, _ uuid.UUID, _ string, 
 }
 
 func (s *attachmentsStub) MarkReady(_ context.Context, id uuid.UUID, storageKey string) error {
+	if s.markErr != nil {
+		return s.markErr
+	}
 	if s.ready == nil {
 		s.ready = make(map[uuid.UUID]string)
 	}
@@ -51,15 +56,21 @@ func (s *attachmentsStub) ByMessages(context.Context, []domain.MessageKey) ([]do
 	return s.bound, nil
 }
 
-func (s *attachmentsStub) DeleteExpired(context.Context, time.Time) ([]string, error) {
+func (s *attachmentsStub) ListExpired(context.Context, time.Time, int) ([]domain.Attachment, error) {
 	return s.expired, nil
+}
+
+func (s *attachmentsStub) DeleteExpired(_ context.Context, ids []uuid.UUID, _ time.Time) (int64, error) {
+	s.deleted = append(s.deleted, ids...)
+	return int64(len(ids)), nil
 }
 
 // storageStub - хранилище в памяти: размеры загруженных объектов и что с ними делали.
 type storageStub struct {
-	sizes    map[string]int64
-	promoted map[string]string
-	removed  []string
+	sizes     map[string]int64
+	copied    map[string]string
+	removed   []string
+	removeErr error // Ответ Remove вместо удаления
 }
 
 func (s *storageStub) PresignUpload(_ context.Context, key, mime string, _ int64, expiresAt time.Time) (*domain.UploadForm, error) {
@@ -78,11 +89,11 @@ func (s *storageStub) Size(_ context.Context, key string) (int64, error) {
 	return size, nil
 }
 
-func (s *storageStub) Promote(_ context.Context, from, to string) error {
-	if s.promoted == nil {
-		s.promoted = make(map[string]string)
+func (s *storageStub) Copy(_ context.Context, from, to string) error {
+	if s.copied == nil {
+		s.copied = make(map[string]string)
 	}
-	s.promoted[from] = to
+	s.copied[from] = to
 	return nil
 }
 
@@ -91,6 +102,9 @@ func (s *storageStub) PresignDownload(_ context.Context, key, _, disposition str
 }
 
 func (s *storageStub) Remove(_ context.Context, keys []string) error {
+	if s.removeErr != nil {
+		return s.removeErr
+	}
 	s.removed = append(s.removed, keys...)
 	return nil
 }
@@ -215,8 +229,11 @@ func TestSendMessageWithAttachment(t *testing.T) {
 	}
 
 	final := fileKey(access.ID, att.ID)
-	if storage.promoted[att.StorageKey] != final || atts.ready[att.ID] != final {
-		t.Errorf("attachment was not promoted: promoted %v, ready %v", storage.promoted, atts.ready)
+	if storage.copied[att.StorageKey] != final || atts.ready[att.ID] != final {
+		t.Errorf("attachment was not promoted: copied %v, ready %v", storage.copied, atts.ready)
+	}
+	if !slices.Equal(storage.removed, []string{att.StorageKey}) {
+		t.Errorf("removed = %v, want the upload key after marking", storage.removed)
 	}
 	if len(messages.attached) != 1 || !slices.Equal(messages.attached[0], []uuid.UUID{att.ID}) {
 		t.Errorf("attached = %v", messages.attached)
@@ -269,8 +286,8 @@ func TestSendMessageAttachmentNotUploaded(t *testing.T) {
 			if !slices.Equal(notUploaded.IDs, want) {
 				t.Errorf("not uploaded = %v, want %v", notUploaded.IDs, want)
 			}
-			if len(messages.created) != 0 || len(storage.promoted) != 0 {
-				t.Errorf("message created %+v, promoted %v", messages.created, storage.promoted)
+			if len(messages.created) != 0 || len(storage.copied) != 0 {
+				t.Errorf("message created %+v, copied %v", messages.created, storage.copied)
 			}
 		})
 	}
@@ -335,16 +352,84 @@ func TestWithAttachmentsSignsURLs(t *testing.T) {
 	}
 }
 
-// TestDeleteExpiredRemovesFiles - чистка удаляет и строки, и файлы.
+// TestDeleteExpiredRemovesFiles - чистка удаляет файлы, включая залитый заново
+// загрузочный, и только потом строки; сбой хранилища строки не трогает.
 func TestDeleteExpiredRemovesFiles(t *testing.T) {
-	svc, _, atts, storage := mediaService(nil)
-	atts.expired = []string{"upload/a", "chat/b"}
+	chatID := uuid.New()
+	waiting := pending(chatID, 10)
+	promoted := pending(chatID, 10)
+	promoted.StorageKey, promoted.Status = fileKey(chatID, promoted.ID), domain.AttachmentReady
 
+	svc, _, atts, storage := mediaService(nil)
+	atts.expired = []domain.Attachment{waiting, promoted}
+	storage.removeErr = errors.New("s3 is down")
+	if _, err := svc.DeleteExpired(context.Background()); err == nil || len(atts.deleted) != 0 {
+		t.Fatalf("DeleteExpired() with broken storage = %v, deleted rows %v", err, atts.deleted)
+	}
+
+	storage.removeErr = nil
 	deleted, err := svc.DeleteExpired(context.Background())
 	if err != nil {
 		t.Fatalf("DeleteExpired() returned error: %v", err)
 	}
-	if deleted != 2 || !slices.Equal(storage.removed, atts.expired) {
-		t.Errorf("deleted %d, removed %v", deleted, storage.removed)
+	wantKeys := []string{waiting.StorageKey, promoted.StorageKey, uploadKey(chatID, promoted.ID)}
+	if deleted != 2 || !slices.Equal(storage.removed, wantKeys) || !slices.Equal(atts.deleted, []uuid.UUID{waiting.ID, promoted.ID}) {
+		t.Errorf("deleted %d rows %v, removed %v, want keys %v", deleted, atts.deleted, storage.removed, wantKeys)
+	}
+}
+
+// TestPrepareKeepsUploadUntilMarked - сбой отметки в базе не теряет файл: он
+// ещё под загрузочным ключом, и повтор доводит перенос.
+func TestPrepareKeepsUploadUntilMarked(t *testing.T) {
+	access := chatAccess(domain.WriteMembers, true)
+	svc, _, atts, storage := mediaService(access)
+	att := pending(access.ID, 1000)
+	atts.unbound = []domain.Attachment{att}
+	atts.markErr = errors.New("db is down")
+	storage.sizes = map[string]int64{att.StorageKey: 1000}
+	in := SendMessageInput{ChatID: access.ID, ClientID: uuid.New(), AttachmentIDs: []uuid.UUID{att.ID}}
+
+	if _, err := svc.SendMessage(context.Background(), student(), in); err == nil || len(storage.removed) != 0 {
+		t.Fatalf("SendMessage() with failing mark = %v, removed %v", err, storage.removed)
+	}
+
+	atts.markErr = nil
+	if _, err := svc.SendMessage(context.Background(), student(), in); err != nil {
+		t.Fatalf("SendMessage() retry returned error: %v", err)
+	}
+	if atts.ready[att.ID] != fileKey(access.ID, att.ID) || !slices.Equal(storage.removed, []string{att.StorageKey}) {
+		t.Errorf("retry: ready %v, removed %v", atts.ready, storage.removed)
+	}
+}
+
+// lateMessages находит сообщение не с первого раза: его как раз дописывает
+// параллельный запрос с тем же client_id.
+type lateMessages struct {
+	*messagesStub
+	existing *domain.Message
+	calls    int
+}
+
+func (s *lateMessages) FindByClientID(context.Context, uuid.UUID, string, uuid.UUID) (*domain.Message, error) {
+	s.calls++
+	if s.calls == 1 {
+		return nil, domain.ErrMessageNotFound
+	}
+	return s.existing, nil
+}
+
+// TestSendMessageConcurrentRepeat - вложения уже прикрепил параллельный повтор:
+// второй запрос отдаёт его сообщение, а не 409.
+func TestSendMessageConcurrentRepeat(t *testing.T) {
+	access := chatAccess(domain.WriteMembers, true)
+	existing := &domain.Message{ChatID: access.ID, Seq: 4, SenderID: "i25s0001"}
+	messages := &lateMessages{messagesStub: &messagesStub{}, existing: existing}
+	svc := NewService(&chatsStub{access: access}, messages, &attachmentsStub{}, &storageStub{}, hub.New(8, 5), nil, testConfig)
+
+	msg, err := svc.SendMessage(context.Background(), student(), SendMessageInput{
+		ChatID: access.ID, ClientID: uuid.New(), AttachmentIDs: []uuid.UUID{uuid.New()},
+	})
+	if err != nil || msg.Seq != 4 {
+		t.Fatalf("SendMessage() = %+v, %v; want the message of the parallel request", msg, err)
 	}
 }

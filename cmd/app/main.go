@@ -179,7 +179,7 @@ func main() {
 			logger.Fatal().Err(err).Msg("failed to init S3 clients")
 		}
 		bucketCtx, cancelBucket := context.WithTimeout(context.Background(), cfg.Postgres.ConnectTimeout)
-		err = s3Clients.EnsureBucket(bucketCtx, cfg.S3.Region)
+		err = s3Clients.EnsureBucket(bucketCtx, cfg.S3.Region, chatservice.UploadPrefix)
 		cancelBucket()
 		if err != nil {
 			logger.Fatal().Err(err).Msg("failed to prepare S3 bucket")

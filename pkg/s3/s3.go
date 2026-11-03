@@ -5,11 +5,13 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/anton1ks96/mykct-api/internal/platform/config"
 	"github.com/anton1ks96/mykct-api/pkg/logger"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/minio/minio-go/v7/pkg/lifecycle"
 )
 
 // Clients - два клиента одного хранилища. Подпись presigned-ссылки включает
@@ -57,22 +59,36 @@ func options(cfg config.S3Config, secure bool) *minio.Options {
 	}
 }
 
-// EnsureBucket создаёт бакет, если его ещё нет. Бакет приватный: объекты
-// отдаются только по presigned-ссылкам.
-func (c *Clients) EnsureBucket(ctx context.Context, region string) error {
+// EnsureBucket создаёт бакет, если его ещё нет, и ставит правило: объекты под
+// префиксами temporary живут сутки. Правило заменяет весь lifecycle бакета.
+// Бакет приватный: объекты отдаются только по presigned-ссылкам.
+func (c *Clients) EnsureBucket(ctx context.Context, region string, temporary ...string) error {
 	exists, err := c.Internal.BucketExists(ctx, c.Bucket)
 	if err != nil {
 		return fmt.Errorf("failed to check bucket %s: %w", c.Bucket, err)
 	}
-	if exists {
+	if !exists {
+		if err := c.Internal.MakeBucket(ctx, c.Bucket, minio.MakeBucketOptions{Region: region}); err != nil {
+			return fmt.Errorf("failed to create bucket %s: %w", c.Bucket, err)
+		}
+		logger.Info().Str("bucket", c.Bucket).Msg("S3 bucket created")
+	}
+
+	if len(temporary) == 0 {
 		return nil
 	}
-
-	if err := c.Internal.MakeBucket(ctx, c.Bucket, minio.MakeBucketOptions{Region: region}); err != nil {
-		return fmt.Errorf("failed to create bucket %s: %w", c.Bucket, err)
+	rules := lifecycle.NewConfiguration()
+	for _, prefix := range temporary {
+		rules.Rules = append(rules.Rules, lifecycle.Rule{
+			ID:         "expire-" + strings.Trim(prefix, "/"),
+			Status:     "Enabled",
+			RuleFilter: lifecycle.Filter{Prefix: prefix},
+			Expiration: lifecycle.Expiration{Days: 1},
+		})
 	}
-
-	logger.Info().Str("bucket", c.Bucket).Msg("S3 bucket created")
+	if err := c.Internal.SetBucketLifecycle(ctx, c.Bucket, rules); err != nil {
+		return fmt.Errorf("failed to set lifecycle of bucket %s: %w", c.Bucket, err)
+	}
 
 	return nil
 }

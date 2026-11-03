@@ -62,12 +62,15 @@ type AttachmentRepository interface {
 	// загрузчика в чате из списка ids.
 	FindUnbound(ctx context.Context, chatID uuid.UUID, uploaderID string, ids []uuid.UUID, now time.Time) ([]domain.Attachment, error)
 	// MarkReady отмечает файл проверенным и лежащим под постоянным ключом.
+	// Строки уже нет или вложение отправлено - domain.ErrAttachmentNotUploaded.
 	MarkReady(ctx context.Context, id uuid.UUID, storageKey string) error
 	// ByMessages возвращает вложения сообщений по порядку внутри каждого.
 	ByMessages(ctx context.Context, keys []domain.MessageKey) ([]domain.Attachment, error)
-	// DeleteExpired удаляет неотправленные просроченные вложения и возвращает
-	// ключи их файлов.
-	DeleteExpired(ctx context.Context, now time.Time) ([]string, error)
+	// ListExpired возвращает до limit неотправленных просроченных вложений.
+	ListExpired(ctx context.Context, now time.Time, limit int) ([]domain.Attachment, error)
+	// DeleteExpired удаляет вложения из ids, если они всё ещё не отправлены и
+	// просрочены. Файлы к этому времени уже удалены.
+	DeleteExpired(ctx context.Context, ids []uuid.UUID, now time.Time) (int64, error)
 }
 
 // Storage - S3-хранилище файлов вложений.
@@ -77,9 +80,10 @@ type Storage interface {
 	// Size возвращает размер загруженного объекта; нет объекта -
 	// domain.ErrAttachmentNotUploaded.
 	Size(ctx context.Context, key string) (int64, error)
-	// Promote копирует объект в постоянный ключ и удаляет загрузочный: по
-	// живой ещё политике файл после отправки уже не подменить.
-	Promote(ctx context.Context, from, to string) error
+	// Copy копирует объект в постоянный ключ: по живой ещё политике загрузки
+	// отправленный файл уже не подменить. Нет объекта -
+	// domain.ErrAttachmentNotUploaded.
+	Copy(ctx context.Context, from, to string) error
 	// PresignDownload выдаёт ссылку на скачивание с заданными типом и
 	// Content-Disposition.
 	PresignDownload(ctx context.Context, key, mime, disposition string, ttl time.Duration) (string, error)
