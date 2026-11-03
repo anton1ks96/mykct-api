@@ -122,3 +122,27 @@ func TestConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestSubscribeAll - поток администратора получает события любого чата, в том
+// числе заведённого после подписки, и выбивается наравне с остальными.
+func TestSubscribeAll(t *testing.T) {
+	h := New(4, 1)
+	admin := h.SubscribeAll("admin1")
+
+	h.Publish(uuid.New(), domain.Event{Type: domain.EventMessage, Seq: 7})
+	if ev := <-admin.Events(); ev.Seq != 7 {
+		t.Fatalf("admin stream got %+v, want seq 7", ev)
+	}
+
+	// Предел потоков действует и здесь: второй выбивает первый
+	second := h.SubscribeAll("admin1")
+	if !closed(admin) {
+		t.Fatalf("first admin stream survived the limit")
+	}
+
+	h.Unsubscribe(second)
+	h.Publish(uuid.New(), domain.Event{Type: domain.EventMessage, Seq: 8})
+	if len(second.Events()) != 0 {
+		t.Errorf("unsubscribed admin stream got an event")
+	}
+}

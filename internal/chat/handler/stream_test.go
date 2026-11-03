@@ -105,9 +105,9 @@ func (s *streamMessages) MarkDeleted(context.Context, uuid.UUID, int64, string, 
 	return true, nil
 }
 
-// streamServer поднимает настоящий http.Server с короткими таймаутами вокруг
+// streamServer поднимает настоящий http.Server с таймаутами timeout вокруг
 // маршрутов чатов. Токен студента живёт tokenTTL.
-func streamServer(t *testing.T, tokenTTL time.Duration) (*httptest.Server, *service.Service, uuid.UUID, chan struct{}) {
+func streamServer(t *testing.T, tokenTTL, timeout time.Duration) (*httptest.Server, *service.Service, uuid.UUID, chan struct{}) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -128,7 +128,7 @@ func streamServer(t *testing.T, tokenTTL time.Duration) (*httptest.Server, *serv
 	shutdown := make(chan struct{})
 	h := NewHandler(svc, auth, middleware.NewRateLimiter(config.RateLimitConfig{}), cfg, StreamOptions{
 		PingInterval: 50 * time.Millisecond,
-		WriteTimeout: 200 * time.Millisecond,
+		WriteTimeout: timeout,
 		Shutdown:     shutdown,
 	})
 
@@ -136,8 +136,8 @@ func streamServer(t *testing.T, tokenTTL time.Duration) (*httptest.Server, *serv
 	h.Init(engine.Group("/api/mykct/v1"))
 
 	srv := httptest.NewUnstartedServer(engine)
-	srv.Config.ReadTimeout = 200 * time.Millisecond
-	srv.Config.WriteTimeout = 200 * time.Millisecond
+	srv.Config.ReadTimeout = timeout
+	srv.Config.WriteTimeout = timeout
 	srv.Start()
 	t.Cleanup(srv.Close)
 
@@ -212,7 +212,7 @@ func waitClosed(t *testing.T, lines <-chan string, timeout time.Duration) {
 // WriteTimeout сервера, шлёт ready, ping и сообщения, а закрывается остановкой
 // сервиса.
 func TestStreamOutlivesServerTimeouts(t *testing.T) {
-	srv, svc, chatID, shutdown := streamServer(t, time.Hour)
+	srv, svc, chatID, shutdown := streamServer(t, time.Hour, 200*time.Millisecond)
 	lines := openStream(t, srv)
 
 	ready := waitLine(t, lines, "data: ", time.Second)
@@ -245,9 +245,19 @@ func TestStreamOutlivesServerTimeouts(t *testing.T) {
 // TestStreamClosesAtTokenExpiry - поток закрывается к истечению access-токена:
 // дальше клиент переподключается со свежим.
 func TestStreamClosesAtTokenExpiry(t *testing.T) {
-	srv, _, _, _ := streamServer(t, 300*time.Millisecond)
+	srv, _, _, _ := streamServer(t, 300*time.Millisecond, 200*time.Millisecond)
 	lines := openStream(t, srv)
 
 	waitLine(t, lines, "event: ready", time.Second)
 	waitClosed(t, lines, 2*time.Second)
+}
+
+// TestStreamWithoutWriteTimeout - HTTP_WRITE_TIMEOUT=0 значит «без срока», как
+// у net/http: поток не рвётся на первой записи.
+func TestStreamWithoutWriteTimeout(t *testing.T) {
+	srv, _, _, _ := streamServer(t, time.Hour, 0)
+	lines := openStream(t, srv)
+
+	waitLine(t, lines, "event: ready", time.Second)
+	waitLine(t, lines, ": ping", time.Second)
 }

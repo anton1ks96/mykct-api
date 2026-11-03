@@ -19,6 +19,7 @@ var log = logger.ComponentLogger("chat.hub")
 type Subscriber struct {
 	userID string
 	chats  []uuid.UUID
+	all    bool // Поток администратора: события всех чатов, и созданных после подписки
 	events chan domain.Event
 	done   chan struct{}
 	closed bool // Под мьютексом хаба
@@ -39,6 +40,7 @@ func (s *Subscriber) Done() <-chan struct{} {
 type Hub struct {
 	mu      sync.Mutex
 	byChat  map[uuid.UUID]map[*Subscriber]struct{}
+	all     map[*Subscriber]struct{} // Потоки на все чаты
 	byUser  map[string][]*Subscriber // В порядке открытия: первым выбивается старый
 	buffer  int
 	perUser int
@@ -50,6 +52,7 @@ func New(buffer, perUser int) *Hub {
 		buffer:  max(buffer, 1),
 		perUser: max(perUser, 1),
 		byChat:  make(map[uuid.UUID]map[*Subscriber]struct{}),
+		all:     make(map[*Subscriber]struct{}),
 		byUser:  make(map[string][]*Subscriber),
 	}
 }
@@ -58,22 +61,32 @@ func New(buffer, perUser int) *Hub {
 // выбивается самый старый поток: мёртвое мобильное соединение висит минутами,
 // и иначе пользователь заблокировал бы сам себя.
 func (h *Hub) Subscribe(userID string, chats []uuid.UUID) *Subscriber {
-	sub := &Subscriber{
-		userID: userID,
-		chats:  slices.Clone(chats),
-		events: make(chan domain.Event, h.buffer),
-		done:   make(chan struct{}),
-	}
+	return h.subscribe(&Subscriber{userID: userID, chats: slices.Clone(chats)})
+}
+
+// SubscribeAll подписывает поток администратора на все чаты, в том числе на
+// те, что заведёт синхронизация после подписки.
+func (h *Hub) SubscribeAll(userID string) *Subscriber {
+	return h.subscribe(&Subscriber{userID: userID, all: true})
+}
+
+// subscribe регистрирует поток, выбивая лишние потоки пользователя.
+func (h *Hub) subscribe(sub *Subscriber) *Subscriber {
+	sub.events = make(chan domain.Event, h.buffer)
+	sub.done = make(chan struct{})
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	for len(h.byUser[userID]) >= h.perUser {
-		log.Debug().Str("user_id", userID).Msg("stream limit reached, dropping the oldest")
-		h.drop(h.byUser[userID][0])
+	for len(h.byUser[sub.userID]) >= h.perUser {
+		log.Debug().Str("user_id", sub.userID).Msg("stream limit reached, dropping the oldest")
+		h.drop(h.byUser[sub.userID][0])
 	}
 
-	h.byUser[userID] = append(h.byUser[userID], sub)
+	h.byUser[sub.userID] = append(h.byUser[sub.userID], sub)
+	if sub.all {
+		h.all[sub] = struct{}{}
+	}
 	for _, chatID := range sub.chats {
 		if h.byChat[chatID] == nil {
 			h.byChat[chatID] = make(map[*Subscriber]struct{})
@@ -99,6 +112,9 @@ func (h *Hub) Publish(chatID uuid.UUID, ev domain.Event) {
 	defer h.mu.Unlock()
 
 	for sub := range h.byChat[chatID] {
+		h.send(sub, ev)
+	}
+	for sub := range h.all {
 		h.send(sub, ev)
 	}
 }
@@ -143,6 +159,7 @@ func (h *Hub) drop(sub *Subscriber) {
 	sub.closed = true
 	close(sub.done)
 
+	delete(h.all, sub)
 	for _, chatID := range sub.chats {
 		delete(h.byChat[chatID], sub)
 		if len(h.byChat[chatID]) == 0 {

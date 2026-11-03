@@ -51,7 +51,7 @@ func (h *Handler) stream(c *gin.Context) {
 	// поток на первой же записи после него, поэтому срок сдвигается на каждую
 	// запись. Read deadline net/http снимает сам перед вызовом хендлера
 	rc := http.NewResponseController(c.Writer)
-	if err := rc.SetWriteDeadline(time.Now().Add(h.streamOpts.WriteTimeout)); err != nil {
+	if err := rc.SetWriteDeadline(h.writeDeadline()); err != nil {
 		c.AbortWithStatusJSON(http.StatusInternalServerError, httpapi.InternalError())
 		return
 	}
@@ -80,7 +80,7 @@ func (h *Handler) stream(c *gin.Context) {
 	c.Status(http.StatusOK)
 
 	write := func(frame []byte) bool {
-		_ = rc.SetWriteDeadline(time.Now().Add(h.streamOpts.WriteTimeout))
+		_ = rc.SetWriteDeadline(h.writeDeadline())
 		if _, err := c.Writer.Write(frame); err != nil {
 			return false
 		}
@@ -113,6 +113,15 @@ func (h *Handler) stream(c *gin.Context) {
 			}
 		}
 	}
+}
+
+// writeDeadline - срок следующей записи в поток. Без WriteTimeout срока нет, как
+// и у net/http, а не «уже истёк».
+func (h *Handler) writeDeadline() time.Time {
+	if h.streamOpts.WriteTimeout <= 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(h.streamOpts.WriteTimeout)
 }
 
 // readyFrame собирает событие ready с последними номерами чатов.
