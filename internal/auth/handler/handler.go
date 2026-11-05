@@ -85,13 +85,15 @@ func (h *Handler) signOut(c *gin.Context) {
 		return
 	}
 
+	// Куку стираем до отзыва: при сбое базы браузер всё равно забудет сессию,
+	// а оставшаяся строка истечёт по сроку
+	if _, err := c.Cookie(refreshCookie); err == nil {
+		h.setRefreshCookie(c, "", -1)
+	}
+
 	if err := h.service.SignOut(c.Request.Context(), token); err != nil {
 		abortWithDomainError(c, err)
 		return
-	}
-
-	if _, err := c.Cookie(refreshCookie); err == nil {
-		h.setRefreshCookie(c, "", -1)
 	}
 
 	c.JSON(http.StatusOK, signOutResponse{Message: "Вы вышли из аккаунта"})

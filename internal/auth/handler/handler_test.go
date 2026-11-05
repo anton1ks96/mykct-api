@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,9 +17,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// sessionsStub держит refresh-сессии в памяти.
+// sessionsStub держит refresh-сессии в памяти; revokeErr - сбой базы при выходе.
 type sessionsStub struct {
-	byHash map[string]*domain.RefreshSession
+	byHash    map[string]*domain.RefreshSession
+	revokeErr error
 }
 
 func (s *sessionsStub) Save(_ context.Context, session *domain.RefreshSession) error {
@@ -45,6 +47,9 @@ func (s *sessionsStub) Rotate(_ context.Context, oldHash, newHash string, expire
 }
 
 func (s *sessionsStub) Revoke(_ context.Context, hash string) error {
+	if s.revokeErr != nil {
+		return s.revokeErr
+	}
 	delete(s.byHash, hash)
 	return nil
 }
@@ -196,6 +201,22 @@ func TestSignOutCookie(t *testing.T) {
 
 	if rec := post(engine, "/access", "application/json", `{}`, cookie); rec.Code != http.StatusUnauthorized {
 		t.Errorf("access after signout status = %d, want 401", rec.Code)
+	}
+}
+
+// TestSignOutClearsCookieOnFailure - упала база при выходе: ответ 500, но кука
+// всё равно стёрта, браузер сессию не предъявит.
+func TestSignOutClearsCookieOnFailure(t *testing.T) {
+	engine, sessions := newTestRouter()
+	cookie := refreshCookieOf(post(engine, "/signin", "application/json", webSignIn+`}`))
+	sessions.revokeErr = errors.New("connection refused")
+
+	rec := post(engine, "/signout", "application/json", `{}`, cookie)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("signout status = %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	if cleared := refreshCookieOf(rec); cleared == nil || cleared.MaxAge >= 0 {
+		t.Errorf("signout cookie = %+v, want deletion", cleared)
 	}
 }
 
