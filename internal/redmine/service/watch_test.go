@@ -299,3 +299,85 @@ func TestWatchOnce(t *testing.T) {
 		t.Errorf("sent %d pushes, want 1", len(notifier.sent))
 	}
 }
+
+// TestReminderEvents - напоминание о комментарии: моё изменение полей без текста,
+// в любой задаче, с отложенной отправкой.
+func TestReminderEvents(t *testing.T) {
+	w := testWatch()
+	w.reminderDelay = 15 * time.Minute
+	me := domain.Ref{ID: 282}
+
+	for _, tc := range []struct {
+		name  string
+		issue *domain.Issue
+		keys  []string
+	}{
+		{"смена статуса без комментария", myIssue(domain.Journal{ID: 20, User: me, CreatedOn: at(3),
+			Details: []domain.JournalDetail{attr("status_id", "1", "3")}}), []string{"c:20"}},
+		{"с комментарием", myIssue(domain.Journal{ID: 21, User: me, Notes: "Готово", CreatedOn: at(3),
+			Details: []domain.JournalDetail{attr("status_id", "1", "3")}}), nil},
+		{"только связь", myIssue(domain.Journal{ID: 22, User: me, CreatedOn: at(3),
+			Details: []domain.JournalDetail{{Property: "relation", Name: "relates", NewValue: "1"}}}), nil},
+		{"чужая задача", &domain.Issue{ID: 5, AssignedTo: &domain.Ref{ID: 7}, Author: teacher, Journals: []domain.Journal{
+			{ID: 23, User: me, CreatedOn: at(3), Details: []domain.JournalDetail{attr("description", "a", "b")}}}}, []string{"c:23"}},
+		{"до окна", myIssue(domain.Journal{ID: 24, User: me, CreatedOn: at(-3),
+			Details: []domain.JournalDetail{attr("status_id", "1", "3")}}), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := detectEvents(w, tc.issue)
+			var keys []string
+			for _, e := range events {
+				keys = append(keys, e.Key)
+				if e.Kind != domain.EventCommentReminder || e.JournalID == 0 ||
+					!e.SendAt.Equal(e.OccurredAt.Add(15*time.Minute)) {
+					t.Errorf("malformed reminder %+v", e)
+				}
+			}
+			if !slices.Equal(keys, tc.keys) {
+				t.Errorf("reminders = %v, want %v", keys, tc.keys)
+			}
+		})
+	}
+}
+
+// TestReminderSendCheck - в момент отправки напоминание уходит, только если
+// изменение осталось моей последней записью; недоступный Redmine откладывает решение.
+func TestReminderSendCheck(t *testing.T) {
+	me := domain.Ref{ID: 282}
+	change := domain.Journal{ID: 30, User: me, CreatedOn: time.Now().Add(-20 * time.Minute),
+		Details: []domain.JournalDetail{attr("status_id", "1", "3")}}
+	comment := domain.Journal{ID: 31, User: me, Notes: "Готово", CreatedOn: time.Now().Add(-10 * time.Minute)}
+	teacherNote := domain.Journal{ID: 32, User: teacher, Notes: "Ок", CreatedOn: time.Now().Add(-5 * time.Minute)}
+
+	for _, tc := range []struct {
+		name     string
+		journals func(string, int64) (*domain.Issue, error)
+		sent     int
+		pending  bool // осталось к отправке
+	}{
+		{"не прокомментировал", func(string, int64) (*domain.Issue, error) { return myIssue(change, teacherNote), nil }, 1, false},
+		{"прокомментировал позже", func(string, int64) (*domain.Issue, error) { return myIssue(change, comment), nil }, 0, false},
+		{"задачу закрыли от меня", func(string, int64) (*domain.Issue, error) { return nil, domain.ErrForbidden }, 0, false},
+		{"Redmine не отвечает", func(string, int64) (*domain.Issue, error) { return nil, domain.ErrUnavailable }, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, notifications, notifier := watchService(t, &redmineStub{journals: tc.journals}, at(0))
+			now := time.Now().UTC()
+			reminder := domain.Notification{UserID: "i25s0001", Key: "c:30", Kind: domain.EventCommentReminder,
+				IssueID: 9962, JournalID: 30, OccurredAt: now.Add(-20 * time.Minute), SendAt: now.Add(-5 * time.Minute)}
+			if _, err := notifications.Add(context.Background(), []domain.Notification{reminder}); err != nil {
+				t.Fatalf("Add() returned error: %v", err)
+			}
+
+			svc.sendDue(context.Background())
+
+			if len(notifier.sent) != tc.sent {
+				t.Errorf("sent %d pushes, want %d", len(notifier.sent), tc.sent)
+			}
+			due, _ := notifications.Due(context.Background(), now, now.Add(-time.Hour), 10)
+			if (len(due) == 1) != tc.pending {
+				t.Errorf("pending = %v, want %v", len(due) == 1, tc.pending)
+			}
+		})
+	}
+}

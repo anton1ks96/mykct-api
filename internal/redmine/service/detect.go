@@ -21,20 +21,21 @@ const notificationTTL = 48 * time.Hour
 
 // watchContext - что нужно разбору изменений одной задачи.
 type watchContext struct {
-	userID   string           // Логин приложения
-	me       int64            // id пользователя в Redmine
-	since    time.Time        // Начало окна опроса
-	statuses map[int64]string // Имена статусов для текста push
+	userID        string           // Логин приложения
+	me            int64            // id пользователя в Redmine
+	since         time.Time        // Начало окна опроса
+	statuses      map[int64]string // Имена статусов для текста push
+	reminderDelay time.Duration    // Через сколько напоминать о комментарии
 }
 
 // detectEvents находит в задаче события для push пользователю. Чистая функция:
 // повторный разбор того же окна даёт те же ключи.
 func detectEvents(w watchContext, issue *domain.Issue) []domain.Notification {
+	events := reminderEvents(w, issue)
 	if issue.AssignedToID() != w.me {
-		return nil
+		return events
 	}
 
-	var events []domain.Notification
 	title := pushTitle(issue)
 
 	// 1. Назначили на меня: последний такой журнал другого человека в окне, а без
@@ -84,6 +85,34 @@ func detectEvents(w watchContext, issue *domain.Issue) []domain.Notification {
 	}
 
 	return events
+}
+
+// reminderEvents - напоминания о комментарии: мои изменения полей без текста.
+// Отправка отложена и перед ней перепроверяется (isMyLastJournal).
+func reminderEvents(w watchContext, issue *domain.Issue) []domain.Notification {
+	var events []domain.Notification
+	for i := range issue.Journals {
+		j := &issue.Journals[i]
+		if j.User.ID != w.me || strings.TrimSpace(j.Notes) != "" || !j.ChangesFields() || j.CreatedOn.Before(w.since) {
+			continue
+		}
+		event := w.event("c:"+strconv.FormatInt(j.ID, 10), domain.EventCommentReminder, issue, j.ID, pushTitle(issue),
+			"Вы изменили задачу - оставьте комментарий", j.CreatedOn)
+		event.SendAt = j.CreatedOn.Add(w.reminderDelay)
+		events = append(events, event)
+	}
+	return events
+}
+
+// isMyLastJournal сообщает, что journalID - моя последняя запись с текстом или правкой
+// полей: запись только с файлом или связью напоминание не снимает.
+func isMyLastJournal(issue *domain.Issue, me, journalID int64) bool {
+	for i := len(issue.Journals) - 1; i >= 0; i-- {
+		if j := &issue.Journals[i]; j.User.ID == me && (strings.TrimSpace(j.Notes) != "" || j.ChangesFields()) {
+			return j.ID == journalID
+		}
+	}
+	return false
 }
 
 // event собирает событие с отправкой сразу.

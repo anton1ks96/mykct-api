@@ -141,7 +141,8 @@ func (s *Service) pollAccount(ctx context.Context, account *domain.Account) {
 	}
 
 	// 3. События по журналам каждой задачи
-	w := watchContext{userID: account.UserID, me: account.RedmineUserID, since: since}
+	w := watchContext{userID: account.UserID, me: account.RedmineUserID, since: since,
+		reminderDelay: s.cfg.CommentReminderDelay}
 	var events []domain.Notification
 	seen := make(map[int64]bool)
 	for _, issue := range append(assigned.issues, touched.issues...) {

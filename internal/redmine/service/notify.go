@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -43,12 +44,24 @@ func (s *Service) sendDue(ctx context.Context) int {
 			break
 		}
 
+		// Напоминание о комментарии решается в момент отправки: Redmine недоступен -
+		// строка ждёт следующего прогона, неактуальное - снимается без push
+		push := true
+		if n.Kind == domain.EventCommentReminder {
+			actual, err := s.reminderActual(ctx, n)
+			if err != nil {
+				op.Warn().Err(err).Str("user_id", n.UserID).Int64("issue_id", n.IssueID).Msg("failed to check comment reminder")
+				continue
+			}
+			push = actual
+		}
+
 		claimed, err := s.notifications.Claim(ctx, n.UserID, n.Key, now)
 		if err != nil {
 			op.Warn().Err(err).Str("user_id", n.UserID).Msg("failed to claim redmine notification")
 			continue
 		}
-		if !claimed {
+		if !claimed || !push {
 			continue
 		}
 
@@ -63,6 +76,31 @@ func (s *Service) sendDue(ctx context.Context) int {
 	}
 
 	return sent
+}
+
+// reminderActual сообщает, нужно ли ещё напоминание. Нет привязки или задачи - не
+// нужно; ошибка - Redmine не ответил, решить в следующий прогон.
+func (s *Service) reminderActual(ctx context.Context, n domain.Notification) (bool, error) {
+	account, err := s.openAccount(ctx, n.UserID)
+	if errors.Is(err, domain.ErrNotLinked) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	issue, err := s.redmine.IssueJournals(ctx, account.APIKey, n.IssueID)
+	switch {
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrForbidden):
+		return false, nil
+	case err != nil:
+		if errors.Is(s.redmineError(ctx, account, err), domain.ErrNotLinked) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	return isMyLastJournal(issue, account.RedmineUserID, n.JournalID), nil
 }
 
 // pushMessage собирает push: нажатие открывает задачу, уведомления одной задачи
