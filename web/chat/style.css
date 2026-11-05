@@ -9,7 +9,7 @@
   /* Фиолетовый, как в мобильном приложении (Palette.swift: violet и его оттенки) */
   --accent: #6c5ce7;
   --accent-text: #ffffff;
-  --accent-ink: #6c5ce7; /* Акцент текстом: имена, ссылки */
+  --accent-ink: #3f1fd6; /* Акцент текстом (имена, ссылки): темнее violet, иначе контраст ниже AA */
   --bubble: #ffffff;
   --own: #e8e5ff;
   --danger: #d92d20;
@@ -171,7 +171,9 @@ input, textarea {
 .msg.own { align-self: flex-end; background: var(--own); }
 .who { font-size: 12px; font-weight: 600; color: var(--accent-ink); unicode-bidi: isolate; }
 .msg.own .who { display: none; } /* Своё имя не подписываем, как в приложении */
-.msg.own time { color: inherit; opacity: .7; }
+/* На фиолетовом серый и красный не читаются: вторичное - цветом текста, как в iOS */
+.msg.own .muted, .msg.own time, .chat.active .muted, .chat.active .kind { color: inherit; opacity: .8; }
+.msg.own .del { color: inherit; text-decoration: underline; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .meta { display: flex; justify-content: flex-end; align-items: baseline; gap: 10px; font-size: 11px; }
 /* Прозрачность, а не visibility: скрытая так кнопка остаётся доступна с клавиатуры */
@@ -179,8 +181,7 @@ input, textarea {
 .msg:hover .del, .msg:focus-within .del { opacity: 1; }
 @media (hover: none) { .msg .del { opacity: 1; } }
 .msg.deleted { font-style: italic; color: var(--muted); background: none; }
-.msg.pending { opacity: .75; }
-.msg.failed { opacity: 1; border-color: var(--danger); }
+.msg.own.failed { background: var(--bubble); border-color: var(--danger); }
 .composer {
   display: grid;
   grid-template-columns: minmax(0, 1fr); /* Иначе строка ввода шире экрана телефона */
