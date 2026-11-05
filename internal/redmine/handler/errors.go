@@ -53,13 +53,16 @@ func (h *Handler) mapDomainError(c *gin.Context, err error) (int, httpapi.APIErr
 			"Задача #%s не найдена или недоступна", c.Param("id"))
 	case errors.Is(err, domain.ErrProjectNotFound):
 		return http.StatusNotFound, httpapi.NewErrorf(CodeProjectNotFound,
-			"Проект %s не найден или недоступен", c.Param("id"))
+			"Проект %s не найден или недоступен", projectParam(c))
 	case errors.As(err, &validation):
 		return http.StatusUnprocessableEntity, httpapi.NewError(CodeValidationFailed,
 			"Redmine не принял изменения: "+strings.Join(validation.Messages, "; "))
 	case errors.Is(err, domain.ErrNothingToUpdate):
 		return http.StatusBadRequest, httpapi.NewError(httpapi.CodeValidationError,
 			"Нечего менять: укажите статус, описание, исполнителя или комментарий")
+	case errors.Is(err, domain.ErrUnavailable) && writesIssue(c):
+		return http.StatusServiceUnavailable, httpapi.NewError(CodeUnavailable,
+			"Redmine не подтвердил сохранение: изменения могли сохраниться - обновите задачу, прежде чем повторять")
 	case errors.Is(err, domain.ErrUnavailable):
 		return http.StatusServiceUnavailable, httpapi.NewError(CodeUnavailable,
 			"Redmine сейчас не отвечает, попробуйте позже")
@@ -68,9 +71,39 @@ func (h *Handler) mapDomainError(c *gin.Context, err error) (int, httpapi.APIErr
 	}
 }
 
+// projectKey - ключ контекста gin с проектом создаваемой задачи, для текста ошибки.
+const projectKey = "redmine.project_id"
+
+// projectParam - проект из пути, из тела создания задачи или из фильтра списка.
+func projectParam(c *gin.Context) string {
+	if id := c.Param("id"); id != "" {
+		return id
+	}
+	if id := c.GetString(projectKey); id != "" {
+		return id
+	}
+	return c.Query("project_id")
+}
+
+// writesIssue - запрос создаёт или меняет задачу: Redmine мог успеть записать до сбоя.
+func writesIssue(c *gin.Context) bool {
+	return c.Request.Method != http.MethodGet && strings.Contains(c.FullPath(), "/redmine/issues")
+}
+
 // abortWithDomainError отвечает ошибкой, разобранной по доменному типу.
 func (h *Handler) abortWithDomainError(c *gin.Context, err error) {
 	c.AbortWithStatusJSON(h.mapDomainError(c, err))
+}
+
+// fieldError - ошибка валидации одного поля.
+func fieldError(field, reason string) httpapi.APIError {
+	return httpapi.NewError(httpapi.CodeValidationError, "Проверьте правильность заполнения полей").
+		WithDetails(map[string]string{field: reason})
+}
+
+// abortWithFieldError отвечает ошибкой валидации одного поля.
+func abortWithFieldError(c *gin.Context, field, reason string) {
+	c.AbortWithStatusJSON(http.StatusBadRequest, fieldError(field, reason))
 }
 
 // abortWithValidationError отвечает разбором ошибок валидации по полям. Имена

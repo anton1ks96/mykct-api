@@ -4,6 +4,7 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/anton1ks96/mykct-api/internal/auth/authctx"
 	"github.com/anton1ks96/mykct-api/internal/platform/router/middleware"
@@ -56,7 +57,76 @@ func (h *Handler) Init(v1 *gin.RouterGroup) {
 		redmine.GET("/projects/:id", read, h.getProject)
 		redmine.GET("/issues", read, h.listIssues)
 		redmine.GET("/issues/:id", read, h.getIssue)
+		redmine.POST("/issues", write, h.createIssue)
+		redmine.PATCH("/issues/:id", write, h.updateIssue)
 	}
+}
+
+// createIssue создаёт задачу.
+func (h *Handler) createIssue(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+
+	var req createIssueRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		abortWithValidationError(c, &req, err)
+		return
+	}
+	if strings.TrimSpace(req.Subject) == "" {
+		abortWithFieldError(c, "subject", "Тема пустая")
+		return
+	}
+	c.Set(projectKey, strconv.FormatInt(req.ProjectID, 10))
+
+	card, err := h.service.CreateIssue(c.Request.Context(), authctx.MustFrom(c).ID, service.CreateIssueInput{
+		ProjectID:    req.ProjectID,
+		TrackerID:    req.TrackerID,
+		Subject:      req.Subject,
+		Description:  req.Description,
+		AssignedToID: req.AssignedToID,
+		DueDate:      req.DueDate,
+	})
+	if err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusCreated, toIssueCardResponse(card))
+}
+
+// updateIssue меняет статус, описание, исполнителя и/или пишет комментарий.
+func (h *Handler) updateIssue(c *gin.Context) {
+	id, ok := idParam(c)
+	if !ok {
+		h.abortWithDomainError(c, domain.ErrIssueNotFound)
+		return
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+
+	var req updateIssueRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		abortWithValidationError(c, &req, err)
+		return
+	}
+
+	result, err := h.service.UpdateIssue(c.Request.Context(), authctx.MustFrom(c).ID, id, service.UpdateIssueInput{
+		StatusID:     req.StatusID,
+		Description:  req.Description,
+		AssignedToID: req.AssignedToID,
+		Notes:        req.Notes,
+	})
+	if err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	resp := updateIssueResponse{NotApplied: result.NotApplied}
+	if result.Card != nil {
+		card := toIssueCardResponse(result.Card)
+		resp.Issue = &card
+	}
+
+	c.JSON(http.StatusOK, resp)
 }
 
 // listProjects отдаёт проекты, где пользователь участник.

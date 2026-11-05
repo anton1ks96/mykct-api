@@ -21,6 +21,32 @@ type listIssuesRequest struct {
 	Limit     int    `form:"limit" binding:"omitempty,min=1,max=100"`
 }
 
+// createIssueRequest - новая задача. Длины - в символах.
+type createIssueRequest struct {
+	ProjectID    int64  `json:"project_id" binding:"required,min=1"`
+	TrackerID    int64  `json:"tracker_id" binding:"omitempty,min=1"`
+	Subject      string `json:"subject" binding:"required,max=255"`
+	Description  string `json:"description" binding:"max=65535"`
+	AssignedToID int64  `json:"assigned_to_id" binding:"omitempty,min=1"`
+	DueDate      string `json:"due_date" binding:"omitempty,datetime=2006-01-02"`
+}
+
+// updateIssueRequest - изменение задачи; отсутствующее поле не меняется,
+// assigned_to_id 0 снимает исполнителя.
+type updateIssueRequest struct {
+	StatusID     *int64  `json:"status_id" binding:"omitempty,min=1"`
+	Description  *string `json:"description" binding:"omitempty,max=65535"`
+	AssignedToID *int64  `json:"assigned_to_id" binding:"omitempty,min=0"`
+	Notes        string  `json:"notes" binding:"max=65535"`
+}
+
+// updateIssueResponse - задача после изменения и не применённые Redmine поля.
+// issue - null, если Redmine не ответил на перечитывание: изменения сохранены.
+type updateIssueResponse struct {
+	Issue      *issueCardResponse `json:"issue"`
+	NotApplied []string           `json:"not_applied"`
+}
+
 // refResponse - пользователь, проект, трекер или приоритет Redmine.
 type refResponse struct {
 	ID   int64  `json:"id"`

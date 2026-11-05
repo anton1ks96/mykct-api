@@ -46,3 +46,29 @@ type IssueCard struct {
 	Comments []Comment // По возрастанию времени
 	WebURL   string    // Задача в вебе Redmine
 }
+
+// CreateIssueInput - новая задача. Нулевые необязательные поля не передаются.
+type CreateIssueInput struct {
+	ProjectID    int64
+	TrackerID    int64 // 0 - трекер проекта по умолчанию
+	Subject      string
+	Description  string
+	AssignedToID int64
+	DueDate      string // YYYY-MM-DD
+}
+
+// UpdateIssueInput - изменение задачи. nil - поле не меняется; AssignedToID 0 -
+// снять исполнителя; пустые Notes - без комментария.
+type UpdateIssueInput struct {
+	StatusID     *int64
+	Description  *string
+	AssignedToID *int64
+	Notes        string
+}
+
+// UpdateResult - задача после изменения. Card nil - изменения сохранены, но
+// Redmine не ответил на перечитывание.
+type UpdateResult struct {
+	Card       *IssueCard
+	NotApplied []string // Поля запроса, которые Redmine молча не применил
+}

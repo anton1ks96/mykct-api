@@ -292,3 +292,86 @@ func TestIssueRoutesErrors(t *testing.T) {
 		})
 	}
 }
+
+// TestWriteRoutesValidation - создание и изменение отсекают негодное до Redmine.
+func TestWriteRoutesValidation(t *testing.T) {
+	linked := linkedEngine(t, cardRedmine{redmineErr{domain.ErrNotFound}})
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		status int
+		code   string
+		field  string
+		text   string
+	}{
+		{"тема из пробелов", http.MethodPost, "/api/mykct/v1/redmine/issues", `{"project_id":593,"subject":"   "}`,
+			400, httpapi.CodeValidationError, "subject", ""},
+		{"нет проекта", http.MethodPost, "/api/mykct/v1/redmine/issues", `{"subject":"Тема"}`,
+			400, httpapi.CodeValidationError, "project_id", ""},
+		{"кривой срок", http.MethodPost, "/api/mykct/v1/redmine/issues", `{"project_id":593,"subject":"Тема","due_date":"20.11.2026"}`,
+			400, httpapi.CodeValidationError, "due_date", ""},
+		{"проект не найден", http.MethodPost, "/api/mykct/v1/redmine/issues", `{"project_id":777,"subject":"Тема"}`,
+			404, CodeProjectNotFound, "", "777"},
+		{"нечего менять", http.MethodPatch, "/api/mykct/v1/redmine/issues/9962", `{"notes":"  "}`,
+			400, httpapi.CodeValidationError, "", ""},
+		{"статус 0", http.MethodPatch, "/api/mykct/v1/redmine/issues/9962", `{"status_id":0}`,
+			400, httpapi.CodeValidationError, "status_id", ""},
+		{"статус строкой", http.MethodPatch, "/api/mykct/v1/redmine/issues/9962", `{"status_id":"3"}`,
+			400, httpapi.CodeValidationError, "status_id", ""},
+		{"задача не найдена", http.MethodPatch, "/api/mykct/v1/redmine/issues/1", `{"notes":"Готово"}`,
+			404, CodeIssueNotFound, "", "#1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := serve(t, linked, tc.method, tc.path, tc.body)
+			if status != tc.status {
+				t.Fatalf("status = %d, want %d: %s", status, tc.status, body)
+			}
+			apiErr := apiError(t, body)
+			if apiErr.Code != tc.code || !strings.Contains(apiErr.Message, tc.text) {
+				t.Errorf("error = %+v, want code %s with %q", apiErr, tc.code, tc.text)
+			}
+			if tc.field != "" && apiErr.Details[tc.field] == "" {
+				t.Errorf("details %v miss %s", apiErr.Details, tc.field)
+			}
+		})
+	}
+}
+
+// TestWriteUnavailableMessage - 503 на запись предупреждает, что изменения могли
+// сохраниться; на чтение - обычный текст. Фильтр по чужому проекту - 404 с id.
+func TestWriteUnavailableMessage(t *testing.T) {
+	unavailable := linkedEngine(t, cardRedmine{redmineErr{domain.ErrUnavailable}})
+	notFound := linkedEngine(t, cardRedmine{redmineErr{domain.ErrNotFound}})
+
+	for _, tc := range []struct {
+		name   string
+		engine *gin.Engine
+		method string
+		path   string
+		body   string
+		status int
+		code   string
+		text   string
+	}{
+		{"создание", unavailable, http.MethodPost, "/api/mykct/v1/redmine/issues", `{"project_id":593,"subject":"Тема"}`,
+			503, CodeUnavailable, "могли сохраниться"},
+		{"изменение", unavailable, http.MethodPatch, "/api/mykct/v1/redmine/issues/9962", `{"notes":"Готово"}`,
+			503, CodeUnavailable, "могли сохраниться"},
+		{"чтение", unavailable, http.MethodGet, "/api/mykct/v1/redmine/issues", "", 503, CodeUnavailable, "не отвечает"},
+		{"чужой проект в фильтре", notFound, http.MethodGet, "/api/mykct/v1/redmine/issues?scope=all&project_id=777", "",
+			404, CodeProjectNotFound, "777"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := serve(t, tc.engine, tc.method, tc.path, tc.body)
+			if status != tc.status {
+				t.Fatalf("status = %d, want %d: %s", status, tc.status, body)
+			}
+			if apiErr := apiError(t, body); apiErr.Code != tc.code || !strings.Contains(apiErr.Message, tc.text) {
+				t.Errorf("error = %+v, want code %s with %q", apiErr, tc.code, tc.text)
+			}
+		})
+	}
+}
