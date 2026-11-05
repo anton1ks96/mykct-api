@@ -271,9 +271,8 @@ func TestStreamWithoutWriteTimeout(t *testing.T) {
 	waitLine(t, lines, ": ping", time.Second)
 }
 
-// TestStreamEndsCleanly - закрытый сервером поток завершается целиком, а не
-// обрывом соединения, даже когда срок последней записи давно истёк: иначе
-// клиент видит сетевую ошибку там, где штатно закрылся поток.
+// TestStreamEndsCleanly - закрытый сервером поток кончается штатно, а не обрывом,
+// даже когда срок последней записи давно истёк.
 func TestStreamEndsCleanly(t *testing.T) {
 	srv, _, _, shutdown := streamServer(t, time.Hour, 50*time.Millisecond, time.Hour)
 
