@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Ссылки на вложения ведут на домен хранилища, он свой у каждого стенда -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https: http://localhost:9000; media-src 'self' blob: https: http://localhost:9000; connect-src 'self' https: http://localhost:9000; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Чаты МойКЦТ</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main id="login" class="screen" hidden>
+    <form id="login-form" class="card">
+      <h1>Чаты МойКЦТ</h1>
+      <p class="muted">Для преподавателей и администраторов</p>
+      <label>Логин
+        <input name="username" autocomplete="username" required>
+      </label>
+      <label>Пароль
+        <input name="password" type="password" autocomplete="current-password" required minlength="6">
+      </label>
+      <label class="check"><input name="remember" type="checkbox"> Запомнить меня</label>
+      <button type="submit">Войти</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <main id="denied" class="screen" hidden>
+    <div class="card">
+      <h1>Только для персонала</h1>
+      <p>Веб-версия чатов - для преподавателей и администраторов. Студентам чаты доступны в
+        приложении МойКЦТ.</p>
+      <button id="denied-back" type="button">Войти другим аккаунтом</button>
+    </div>
+  </main>
+
+  <div id="app" hidden>
+    <aside id="sidebar">
+      <header class="bar">
+        <div class="me"><strong id="me-name"></strong><span id="me-role" class="muted"></span></div>
+        <button id="logout" type="button" class="ghost">Выйти</button>
+      </header>
+      <input id="search" type="search" placeholder="Поиск чата" autocomplete="off">
+      <p id="status" class="muted" role="status"></p>
+      <ul id="chats" class="chats"></ul>
+    </aside>
+
+    <section id="chat">
+      <p id="placeholder" class="placeholder muted">Выберите чат слева</p>
+      <header id="chat-bar" class="bar" hidden>
+        <button id="back" type="button" class="ghost back">Назад</button>
+        <div class="heading"><strong id="chat-title"></strong> <span id="chat-kind" class="kind"></span></div>
+        <button id="members-open" type="button" class="ghost">Участники</button>
+      </header>
+      <div id="feed" class="feed" hidden></div>
+      <form id="composer" class="composer" hidden>
+        <textarea id="text" rows="1" placeholder="Сообщение" aria-label="Сообщение"></textarea>
+        <button type="submit">Отправить</button>
+      </form>
+    </section>
+  </div>
+
+  <dialog id="members">
+    <header class="bar">
+      <strong id="members-title">Участники</strong>
+      <button id="members-close" type="button" class="ghost">Закрыть</button>
+    </header>
+    <ul id="members-list"></ul>
+  </dialog>
+
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
