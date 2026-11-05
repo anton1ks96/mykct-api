@@ -248,6 +248,9 @@ func TestIssueCardJSON(t *testing.T) {
 			t.Errorf("%s = %#v, want %#v", key, card[key], want)
 		}
 	}
+	if _, ok := card["overdue"].(bool); !ok {
+		t.Errorf("overdue = %#v, want a bool", card["overdue"])
+	}
 	for _, key := range []string{"allowed_statuses", "attachments"} {
 		if list, ok := card[key].([]any); !ok || len(list) != 0 {
 			t.Errorf("%s = %#v, want []", key, card[key])

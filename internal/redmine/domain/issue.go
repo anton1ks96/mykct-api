@@ -30,6 +30,7 @@ type Issue struct {
 	StartDate       string // YYYY-MM-DD или пусто
 	DueDate         string // YYYY-MM-DD или пусто
 	DoneRatio       int
+	Overdue         bool // Срок прошёл, а задача не закрыта и не в статусе, где срок не важен
 	CreatedOn       time.Time
 	UpdatedOn       time.Time
 	Attachments     []Attachment

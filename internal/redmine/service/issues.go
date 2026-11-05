@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anton1ks96/mykct-api/internal/redmine/domain"
+	"github.com/anton1ks96/mykct-api/pkg/collegetime"
 	"github.com/anton1ks96/mykct-api/pkg/logger"
 )
 
@@ -98,6 +99,10 @@ func (s *Service) Issues(ctx context.Context, userID string, in ListIssuesInput)
 
 	op.Debug().Str("user_id", userID).Int("issues", len(page.Issues)).Msg("redmine issues listed")
 
+	for i := range page.Issues {
+		page.Issues[i].Overdue = s.overdue(&page.Issues[i])
+	}
+
 	return &IssueList{
 		Issues:  page.Issues,
 		Total:   page.Total,
@@ -133,6 +138,7 @@ func (s *Service) issueCard(ctx context.Context, account *domain.Account, id int
 		return nil, s.issueError(ctx, account, err)
 	}
 
+	issue.Overdue = s.overdue(issue)
 	statuses := s.statusNames(ctx, account.APIKey)
 	card := &IssueCard{Issue: issue, WebURL: s.cfg.URL + "/issues/" + strconv.FormatInt(issue.ID, 10)}
 	for _, j := range issue.Journals {
@@ -205,6 +211,13 @@ func (s *Service) Project(ctx context.Context, userID string, id int64) (*domain
 	slices.SortFunc(project.Members, func(a, b domain.Ref) int { return strings.Compare(a.Name, b.Name) })
 
 	return project, nil
+}
+
+// overdue - срок задачи прошёл по времени колледжа, а статус не закрыт и не из
+// тех, где срок уже не важен (REDMINE_DUE_SKIP_STATUS_IDS: «Review», «Done»).
+func (s *Service) overdue(issue *domain.Issue) bool {
+	return issue.DueDate != "" && issue.DueDate < collegetime.Today(s.now()) && !issue.Status.IsClosed &&
+		!slices.Contains(s.cfg.DueSkipStatusIDs, issue.Status.ID)
 }
 
 // issueError переводит отказ Redmine по задаче: и 404, и 403 - «не найдена или

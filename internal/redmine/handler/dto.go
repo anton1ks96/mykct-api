@@ -91,6 +91,7 @@ type issueResponse struct {
 	AssignedTo *refResponse   `json:"assigned_to"`
 	StartDate  *string        `json:"start_date"`
 	DueDate    *string        `json:"due_date"`
+	Overdue    bool           `json:"overdue"`
 	DoneRatio  int            `json:"done_ratio"`
 	CreatedAt  string         `json:"created_at"`
 	UpdatedAt  string         `json:"updated_at"`
@@ -185,6 +186,7 @@ func toIssueResponse(i *domain.Issue) issueResponse {
 		Author:    toRef(i.Author),
 		StartDate: optional(i.StartDate),
 		DueDate:   optional(i.DueDate),
+		Overdue:   i.Overdue,
 		DoneRatio: i.DoneRatio,
 		CreatedAt: formatTime(i.CreatedOn),
 		UpdatedAt: formatTime(i.UpdatedOn),

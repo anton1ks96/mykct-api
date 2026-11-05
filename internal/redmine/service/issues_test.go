@@ -184,3 +184,36 @@ func TestProjectMembersSorted(t *testing.T) {
 		t.Errorf("Project() of a closed project error = %v, want ErrProjectNotFound", err)
 	}
 }
+
+// TestIssuesOverdue - просрочка по дню колледжа, без закрытых и статусов, где
+// срок уже не важен.
+func TestIssuesOverdue(t *testing.T) {
+	// 20:00 UTC 5 ноября - уже 6 ноября в колледже
+	now := time.Date(2026, 11, 5, 20, 0, 0, 0, time.UTC)
+	redmine := &redmineStub{issues: func(string, domain.IssueQuery) (*domain.IssuePage, error) {
+		return &domain.IssuePage{Issues: []domain.Issue{
+			{ID: 1, DueDate: "2026-11-05", Status: domain.Status{ID: 2}},
+			{ID: 2, DueDate: "2026-11-06", Status: domain.Status{ID: 2}},
+			{ID: 3, DueDate: "2026-11-01", Status: domain.Status{ID: 3}},
+			{ID: 4, DueDate: "2026-11-01", Status: domain.Status{ID: 6, IsClosed: true}},
+			{ID: 5, Status: domain.Status{ID: 2}},
+		}, Total: 5}, nil
+	}}
+	accounts := newAccountsStub()
+	svc := newTestService(t, redmine, accounts)
+	linkedAccount(t, svc, accounts, "i25s0001", fakeKey, time.Now())
+	svc.now = func() time.Time { return now }
+	account := accounts.accounts["i25s0001"]
+	account.VerifiedAt = now
+	accounts.accounts["i25s0001"] = account
+
+	list, err := svc.Issues(context.Background(), "i25s0001", ListIssuesInput{Status: StatusAll})
+	if err != nil {
+		t.Fatalf("Issues() returned error: %v", err)
+	}
+	for _, issue := range list.Issues {
+		if want := issue.ID == 1; issue.Overdue != want {
+			t.Errorf("issue %d overdue = %v, want %v", issue.ID, issue.Overdue, want)
+		}
+	}
+}
