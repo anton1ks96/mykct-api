@@ -1,0 +1,38 @@
+name: Deploy web
+
+# Статика веб-клиента чатов: nginx сервера отдаёт /srv/mykct-web/chat как /chat/.
+# Образ API она не трогает, а правки Go не трогают её.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/chat/**'
+      - '.github/workflows/deploy-web.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-web-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+    steps:
+      - name: Checkout web client
+        uses: actions/checkout@v6.0.1
+        with:
+          sparse-checkout: web/chat
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          root=/srv/mykct-web
+          # Новая версия кладётся рядом и подменяет старую одним mv
+          rm -rf "$root/chat.new" "$root/chat.old"
+          cp -R web/chat "$root/chat.new"
+          if [ -d "$root/chat" ]; then mv "$root/chat" "$root/chat.old"; fi
+          mv "$root/chat.new" "$root/chat"
+          rm -rf "$root/chat.old"
+
+      - name: Smoke check
+        run: test -s /srv/mykct-web/chat/index.html
