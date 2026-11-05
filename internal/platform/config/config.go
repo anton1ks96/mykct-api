@@ -2,7 +2,10 @@
 package config
 
 import (
+	"encoding/base64"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -31,6 +34,9 @@ const minAliasSecretLen = 32
 // меньше пяти человек псевдонимы разбираются с первого взгляда.
 const minLeaderboardParticipants = 5
 
+// redmineKeySecretLen - длина ключа шифрования ключей API Redmine (AES-256).
+const redmineKeySecretLen = 32
+
 type (
 	// Config содержит полную конфигурацию сервиса.
 	Config struct {
@@ -49,6 +55,7 @@ type (
 		Push        PushConfig
 		Chat        ChatConfig
 		S3          S3Config
+		Redmine     RedmineConfig
 	}
 
 	// ServiceConfig содержит общие настройки сервиса.
@@ -206,6 +213,20 @@ type (
 		Bucket    string
 		UseSSL    bool   // TLS до Endpoint
 		Region    string // Регион сервера: входит в подпись ссылок, должен совпадать
+	}
+
+	// RedmineConfig содержит настройки интеграции с Redmine колледжа.
+	RedmineConfig struct {
+		Enabled              bool          // Включён ли модуль: выключенный отвечает 503
+		URL                  string        // Адрес Redmine без завершающего слеша
+		Timeout              time.Duration // Таймаут одного запроса к Redmine
+		RequestBudget        time.Duration // Предел на весь запрос клиента к модулю: меньше HTTP_WRITE_TIMEOUT
+		KeySecret            []byte        // Ключ шифрования ключей API в базе, 32 байта
+		AccountTTL           time.Duration // Сколько живёт привязка без входа и обращений: срок refresh-сессии
+		PollInterval         time.Duration // Пауза между опросами изменений
+		CommentReminderDelay time.Duration // Через сколько напомнить о комментарии к своему изменению
+		DueReminderHour      int           // Час напоминания о сроке, время колледжа
+		DueSkipStatusIDs     []int64       // Статусы, в которых о сроке не напоминают
 	}
 )
 
@@ -524,7 +545,119 @@ func setFromEnv(cfg *Config) error {
 		return fmt.Errorf("S3_ENDPOINT, S3_PUBLIC_URL, S3_ACCESS_KEY and S3_SECRET_KEY are required when CHATS_ENABLED=true")
 	}
 
+	return setRedmineFromEnv(cfg)
+}
+
+// setRedmineFromEnv читает настройки Redmine. Секрет ключей спрашивается только
+// у включённого модуля.
+func setRedmineFromEnv(cfg *Config) error {
+	var err error
+
+	cfg.Redmine.Enabled = getEnvAsBool("REDMINE_ENABLED", false)
+	cfg.Redmine.AccountTTL = cfg.Auth.RefreshTokenTTL
+
+	// 1. Адрес: ключ API уходит в заголовке, поэтому открытый http - только до localhost
+	cfg.Redmine.URL = strings.TrimSuffix(getEnvOrDefault("REDMINE_URL", "https://pm.students.it-college.ru"), "/")
+	loopback, err := checkRedmineURL(cfg.Redmine.URL)
+	if err != nil {
+		return err
+	}
+	// Тестовый вход пустил бы любого к сохранённым ключам настоящих пользователей
+	if cfg.Redmine.Enabled && cfg.Auth.TestMode && !loopback {
+		return fmt.Errorf("REDMINE_URL must point to localhost when AUTH_TEST_MODE=true")
+	}
+
+	// 2. Таймаут и опрос
+	cfg.Redmine.Timeout, err = getEnvAsDuration("REDMINE_TIMEOUT", 5*time.Second)
+	if err != nil {
+		return fmt.Errorf("invalid REDMINE_TIMEOUT: %w", err)
+	}
+	if cfg.Redmine.Timeout < time.Second {
+		return fmt.Errorf("REDMINE_TIMEOUT must be at least 1s")
+	}
+	// Ответ, записанный после HTTP_WRITE_TIMEOUT, клиент не получит: весь запрос к
+	// модулю, со всеми вызовами Redmine, укладывается в бюджет на секунду короче
+	cfg.Redmine.RequestBudget = 3 * cfg.Redmine.Timeout
+	if cfg.Server.WriteTimeout > 0 {
+		if cfg.Redmine.Timeout >= cfg.Server.WriteTimeout {
+			return fmt.Errorf("REDMINE_TIMEOUT must be shorter than HTTP_WRITE_TIMEOUT")
+		}
+		cfg.Redmine.RequestBudget = cfg.Server.WriteTimeout - time.Second
+	}
+	cfg.Redmine.PollInterval, err = getEnvAsDuration("REDMINE_POLL_INTERVAL", 5*time.Minute)
+	if err != nil {
+		return fmt.Errorf("invalid REDMINE_POLL_INTERVAL: %w", err)
+	}
+	if cfg.Redmine.PollInterval < time.Minute {
+		return fmt.Errorf("REDMINE_POLL_INTERVAL must be at least 1m")
+	}
+
+	// 3. Напоминания
+	cfg.Redmine.CommentReminderDelay, err = getEnvAsDuration("REDMINE_COMMENT_REMINDER_DELAY", 15*time.Minute)
+	if err != nil {
+		return fmt.Errorf("invalid REDMINE_COMMENT_REMINDER_DELAY: %w", err)
+	}
+	if cfg.Redmine.CommentReminderDelay < time.Minute || cfg.Redmine.CommentReminderDelay > 12*time.Hour {
+		return fmt.Errorf("REDMINE_COMMENT_REMINDER_DELAY must be between 1m and 12h")
+	}
+	cfg.Redmine.DueReminderHour = getEnvAsInt("REDMINE_DUE_REMINDER_HOUR", 9)
+	if cfg.Redmine.DueReminderHour < 0 || cfg.Redmine.DueReminderHour > 23 {
+		return fmt.Errorf("REDMINE_DUE_REMINDER_HOUR must be between 0 and 23")
+	}
+	cfg.Redmine.DueSkipStatusIDs, err = parseIDs(getEnvOrDefault("REDMINE_DUE_SKIP_STATUS_IDS", "3,5"))
+	if err != nil {
+		return fmt.Errorf("invalid REDMINE_DUE_SKIP_STATUS_IDS: %w", err)
+	}
+
+	// 4. Ключ шифрования: без него ключи API пришлось бы хранить открыто
+	if !cfg.Redmine.Enabled {
+		return nil
+	}
+	secret, err := getRequiredEnv("REDMINE_KEY_SECRET")
+	if err != nil {
+		return err
+	}
+	cfg.Redmine.KeySecret, err = base64.StdEncoding.DecodeString(secret)
+	if err != nil || len(cfg.Redmine.KeySecret) != redmineKeySecretLen {
+		return fmt.Errorf("REDMINE_KEY_SECRET must be base64 of %d bytes: openssl rand -base64 32", redmineKeySecretLen)
+	}
+
 	return nil
+}
+
+// checkRedmineURL проверяет адрес Redmine и сообщает, смотрит ли он на эту машину.
+func checkRedmineURL(raw string) (loopback bool, err error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return false, fmt.Errorf("REDMINE_URL must be an absolute URL without query: %q", raw)
+	}
+
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	loopback = host == "localhost" || (ip != nil && ip.IsLoopback())
+
+	switch {
+	case u.Scheme == "https":
+		return loopback, nil
+	case u.Scheme == "http" && loopback:
+		return true, nil
+	default:
+		return false, fmt.Errorf("REDMINE_URL must use https (plain http only for localhost): %q", raw)
+	}
+}
+
+// parseIDs разбирает "3,5" в список положительных идентификаторов.
+func parseIDs(raw string) ([]int64, error) {
+	parts := splitAndTrim(raw)
+	ids := make([]int64, 0, len(parts))
+	for _, part := range parts {
+		id, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, fmt.Errorf("not a positive id: %q", part)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 // getRequiredEnv возвращает значение обязательной переменной окружения.
