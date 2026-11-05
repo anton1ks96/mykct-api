@@ -35,6 +35,10 @@ import (
 	"github.com/anton1ks96/mykct-api/internal/platform/config"
 	"github.com/anton1ks96/mykct-api/internal/platform/router"
 	"github.com/anton1ks96/mykct-api/internal/platform/router/middleware"
+	redminehandler "github.com/anton1ks96/mykct-api/internal/redmine/handler"
+	redminepg "github.com/anton1ks96/mykct-api/internal/redmine/repository/postgres"
+	redminerest "github.com/anton1ks96/mykct-api/internal/redmine/repository/rest"
+	redmineservice "github.com/anton1ks96/mykct-api/internal/redmine/service"
 	schedulehandler "github.com/anton1ks96/mykct-api/internal/schedule/handler"
 	scheduleportal "github.com/anton1ks96/mykct-api/internal/schedule/repository/portal"
 	schedulepg "github.com/anton1ks96/mykct-api/internal/schedule/repository/postgres"
@@ -45,6 +49,7 @@ import (
 	pkgfirebase "github.com/anton1ks96/mykct-api/pkg/firebase"
 	"github.com/anton1ks96/mykct-api/pkg/logger"
 	pkgs3 "github.com/anton1ks96/mykct-api/pkg/s3"
+	"github.com/anton1ks96/mykct-api/pkg/sealbox"
 	pkgsentry "github.com/anton1ks96/mykct-api/pkg/sentry"
 	"github.com/gin-gonic/gin"
 )
@@ -56,6 +61,13 @@ const (
 	chatStreamBuffer = 64
 	chatStreamPing   = 15 * time.Second
 	chatPushWorkers  = 4
+)
+
+// Привязка Redmine: очередь паролей после входа и воркеры, которые ходят с ними
+// в Redmine. Входы редки, двух воркеров хватает с запасом.
+const (
+	redmineLinkQueueSize = 64
+	redmineLinkers       = 2
 )
 
 // main - точка входа. Весь DI собирается здесь, в порядке зависимостей.
@@ -119,7 +131,14 @@ func main() {
 
 	authSessions := authpg.NewSessionRepository(db)
 	authDirectory := authldap.NewDirectory(cfg.LDAP)
-	authSvc := authservice.NewService(authDirectory, authSessions, cfg.Auth, nil)
+	// Очередь привязки Redmine нужна auth уже при входе, поэтому заводится раньше
+	// модуля. Интерфейс заполняется только включённым Redmine, как notifier
+	redmineLinks := redmineservice.NewLinkQueue(redmineLinkQueueSize)
+	var signInObserver authservice.SignInObserver
+	if cfg.Redmine.Enabled {
+		signInObserver = redmineLinks
+	}
+	authSvc := authservice.NewService(authDirectory, authSessions, cfg.Auth, signInObserver)
 	authAPI := authhandler.NewHandler(authSvc, rateLimiter)
 
 	// Модуль уведомлений. Без ключа Firebase устройства регистрируются, но
@@ -208,9 +227,24 @@ func main() {
 	// У потока свой лимит открытий по пользователю, общий по IP ему не нужен
 	rateLimiter.ExemptFromIPLimit("/api/mykct/v1/chats/stream")
 
+	// Модуль Redmine. Ключи API лежат в базе зашифрованными; у выключенного модуля
+	// секрета нет, и шифровать нечего
+	var redmineSealer redmineservice.Sealer
+	if cfg.Redmine.Enabled {
+		box, err := sealbox.New(cfg.Redmine.KeySecret)
+		if err != nil {
+			logger.Fatal().Err(err).Msg("failed to init redmine key encryption")
+		}
+		redmineSealer = box
+	}
+	redmineAccounts := redminepg.NewAccountRepository(db)
+	redmineSvc := redmineservice.NewService(redmineAccounts, redminerest.NewClient(cfg.Redmine), redmineSealer,
+		redmineLinks, cfg.Redmine)
+	redmineAPI := redminehandler.NewHandler(redmineSvc, authAPI.Auth(), rateLimiter, cfg.Redmine.Enabled)
+
 	// Роутер и сервер
 	r := router.NewRouter(cfg, rateLimiter, authAPI, scheduleAPI, attendanceAPI, performanceAPI,
-		notificationAPI, chatAPI)
+		notificationAPI, chatAPI, redmineAPI)
 
 	engine, err := r.InitRoutes()
 	if err != nil {
@@ -222,6 +256,9 @@ func main() {
 	cleaners := []postgres.ExpiryCleaner{authSessions, scheduleSnapshots, scheduleStates, scheduleChanges}
 	if cfg.Chat.Enabled {
 		cleaners = append(cleaners, chatSvc)
+	}
+	if cfg.Redmine.Enabled {
+		cleaners = append(cleaners, redmineAccounts)
 	}
 
 	workers.Add(1)
@@ -240,6 +277,16 @@ func main() {
 			go func() {
 				defer workers.Done()
 				chatSvc.RunPushDispatcher(pushCtx)
+			}()
+		}
+	}
+
+	if cfg.Redmine.Enabled {
+		for range redmineLinkers {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				redmineSvc.RunLinker(workerCtx)
 			}()
 		}
 	}

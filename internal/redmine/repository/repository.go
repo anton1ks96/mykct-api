@@ -9,6 +9,22 @@ import (
 	"github.com/anton1ks96/mykct-api/internal/redmine/domain"
 )
 
+// Accounts - привязки пользователей к Redmine. Реализуется postgres.AccountRepository.
+type Accounts interface {
+	// Upsert сохраняет привязку с новым ключом в состоянии active. У активной
+	// привязки того же пользователя Redmine курсор опроса не сбрасывается.
+	Upsert(ctx context.Context, account *domain.Account) error
+	// Get возвращает непротухшую привязку любого состояния или ErrNotLinked.
+	Get(ctx context.Context, userID string) (*domain.Account, error)
+	// Delete удаляет привязку; повтор - не ошибка.
+	Delete(ctx context.Context, userID string) error
+	// MarkInvalid переводит привязку в invalid, только если ключ в базе всё тот же:
+	// свежая привязка, сохранённая за это время, не пострадает.
+	MarkInvalid(ctx context.Context, userID string, sealedKey []byte) error
+	// Touch отмечает проверку ключа и продлевает срок привязки.
+	Touch(ctx context.Context, userID string, verifiedAt, expiresAt time.Time) error
+}
+
 // Redmine - REST API Redmine от имени пользователя. Ключ API передаётся в
 // каждом вызове. Реализуется rest.Client.
 type Redmine interface {
