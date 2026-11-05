@@ -60,6 +60,7 @@ async function boot() {
   try {
     await restore();
     enter();
+    if (notice) toast(notice); // Например, в браузере теперь вошёл другой - сказать, почему он
   } catch (e) {
     showLogin(authLost(e) ? notice : e.message);
   }
@@ -95,8 +96,9 @@ function goLogin(notice) {
   location.reload();
 }
 
-function lost() {
-  goLogin('Сессия истекла, войдите заново');
+function lost(e) {
+  // Своё пояснение есть у «вошли другим аккаунтом» и у пропавшей сессии
+  goLogin(e?.code === 'SESSION_NOT_FOUND' ? e.message : 'Сессия истекла, войдите заново');
 }
 
 // Вышли в другой вкладке - эта тоже уходит на вход, а не держит сессию в памяти
@@ -147,7 +149,7 @@ function toast(text) {
 }
 
 function report(e) {
-  if (authLost(e)) return lost();
+  if (authLost(e)) return lost(e);
   if (!(e instanceof ApiError)) console.error(e);
   toast(e.message || String(e));
 }
@@ -291,15 +293,15 @@ function chatNode(chat) {
 
 let renderQueued = false;
 
-// renderChats перерисовывает список в ближайшем кадре: события всех чатов
-// приходят пачками, а кадр один.
+// renderChats склеивает перерисовки списка за 50 мс: события всех чатов приходят
+// пачками. Таймер, а не кадр: кадров у не отрисовываемой страницы нет вовсе.
 function renderChats() {
   if (renderQueued) return;
   renderQueued = true;
-  requestAnimationFrame(() => {
+  setTimeout(() => {
     renderQueued = false;
     drawChats();
-  });
+  }, 50);
 }
 
 // drawChats двигает только узлы не на своём месте: остальные не трогаются.
@@ -372,13 +374,13 @@ function openChat(id) {
       showPending(p);
     }
     $('text').value = state.drafts.get(id) || '';
-    autosize();
     loadLatest(state.feed);
   } else if (!state.feed.loaded && !state.feed.loading) {
     loadLatest(state.feed); // Первая загрузка не удалась - клик по чату повторяет
   }
   $('app').classList.add('open');
   renderHeader(chat);
+  autosize(); // Только теперь поле видно и знает свою высоту
   markSeen(chat);
   renderChats();
   // На телефоне фокус открыл бы клавиатуру поверх ленты
@@ -763,7 +765,7 @@ async function deliver(p) {
       onMessage(msg);
       return;
     } catch (e) {
-      if (authLost(e)) return lost();
+      if (authLost(e)) return lost(e);
       // Файл не дошёл до хранилища или заявка протухла: перезалить и повторить раз
       if (e.code === 'ATTACHMENT_NOT_UPLOADED' && attempt === 0) {
         forget(p.files, e.details.attachment_ids || '');
@@ -875,7 +877,8 @@ document.addEventListener('drop', (e) => {
 function autosize() {
   const text = $('text');
   text.style.height = 'auto';
-  text.style.height = `${Math.min(text.scrollHeight + 2, 160)}px`;
+  // У скрытого поля высоты нет: остаётся высота по умолчанию, иначе сжалось бы в 2px
+  if (text.scrollHeight) text.style.height = `${Math.min(text.scrollHeight + 2, 160)}px`;
 }
 
 $('composer').addEventListener('submit', (e) => {
@@ -911,7 +914,7 @@ $('members-open').addEventListener('click', async () => {
       ? members.map((m) => el('li', {}, el('span', {textContent: m.name}), el('span', {className: 'muted', textContent: ` · ${m.id}`})))
       : [el('li', {className: 'muted', textContent: 'Участников нет'})]));
   } catch (e) {
-    if (authLost(e)) return lost();
+    if (authLost(e)) return lost(e);
     if (req === membersReq) list.replaceChildren(el('li', {className: 'error', textContent: e.message}));
   }
 });
@@ -1024,7 +1027,7 @@ async function runStream(stop) {
       }, alive);
     } catch (e) {
       if (authLost(e)) {
-        lost();
+        lost(e);
         return;
       }
       failed = true;
