@@ -48,13 +48,14 @@ services:
       start_period: 10s
 
   # Веб-клиент чатов (web/chat), как в проде: статику отдаёт nginx, /api/ - на
-  # API хоста (go run или app ниже, его порт тоже на хосте)
+  # API хоста (go run). app ниже так достижим только в Docker Desktop, на Linux
+  # задать WEB_API_UPSTREAM=http://app:8080
   web:
     container_name: mykct-web
     image: nginx:1.30-alpine
     restart: unless-stopped
     environment:
-      API_UPSTREAM: http://host.docker.internal:${HTTP_PORT:-8080}
+      API_UPSTREAM: ${WEB_API_UPSTREAM:-http://host.docker.internal:${HTTP_PORT:-8080}}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
