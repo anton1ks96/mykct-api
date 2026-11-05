@@ -170,7 +170,7 @@ func TestCreateAttachmentValidation(t *testing.T) {
 }
 
 // TestCreateAttachmentReserves - MIME и ключ ставит сервер, квота у студента
-// из настроек, у админа её нет, в канал курса студент не загружает.
+// из настроек, у персонала её нет, в канал курса студент не загружает.
 func TestCreateAttachmentReserves(t *testing.T) {
 	svc, _, atts, _ := mediaService(chatAccess(domain.WriteMembers, true))
 
@@ -193,11 +193,13 @@ func TestCreateAttachmentReserves(t *testing.T) {
 		t.Errorf("student quota = %+v", atts.quota)
 	}
 
-	if _, err := svc.CreateAttachment(context.Background(), admin(), CreateAttachmentInput{Name: "a.pdf", Size: 1}); err != nil {
-		t.Fatalf("CreateAttachment() by admin returned error: %v", err)
-	}
-	if atts.quota.Limited() {
-		t.Errorf("admin quota = %+v, want unlimited", atts.quota)
+	for _, v := range []*Viewer{admin(), teacher()} {
+		if _, err := svc.CreateAttachment(context.Background(), v, CreateAttachmentInput{Name: "a.pdf", Size: 1}); err != nil {
+			t.Fatalf("CreateAttachment() by %s returned error: %v", v.Role, err)
+		}
+		if atts.quota.Limited() {
+			t.Errorf("%s quota = %+v, want unlimited", v.Role, atts.quota)
+		}
 	}
 
 	readOnly, _, _, _ := mediaService(chatAccess(domain.WriteAdmins, true))

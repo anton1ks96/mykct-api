@@ -65,14 +65,14 @@ func NewService(
 	}
 }
 
-// access возвращает чат, который пользователь видит: участник или
-// администратор. Чужой чат неотличим от несуществующего.
+// access возвращает чат, который пользователь видит: участник или персонал
+// (админ, преподаватель). Чужой чат неотличим от несуществующего.
 func (s *Service) access(ctx context.Context, v *Viewer, chatID uuid.UUID) (*domain.Chat, error) {
 	acc, err := s.chats.FindAccess(ctx, chatID, v.ID)
 	if err != nil {
 		return nil, err
 	}
-	if !acc.Member && !v.Admin {
+	if !acc.Member && !v.Staff {
 		return nil, domain.ErrChatNotFound
 	}
 

@@ -12,7 +12,8 @@ type Viewer struct {
 	ID             string
 	Name           string
 	Role           string // Роль как в токене: student, teacher, admin
-	Admin          bool   // Видит все чаты, не будучи участником
+	Admin          bool   // Удаляет сообщения
+	Staff          bool   // Админ или преподаватель: видит все чаты и пишет в них, не будучи участником
 	Student        bool   // Стандартные чаты полагаются только студентам
 	AcademicGroup  string
 	Profile        string

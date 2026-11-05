@@ -41,7 +41,7 @@ func TestMarkReadPublishesToOwnStreams(t *testing.T) {
 	}
 }
 
-// TestMarkReadAccess - чужой чат неотличим от несуществующего, у админа без
+// TestMarkReadAccess - чужой чат неотличим от несуществующего, у персонала без
 // участия отметки нет и ошибки тоже.
 func TestMarkReadAccess(t *testing.T) {
 	ctx := context.Background()
@@ -51,16 +51,18 @@ func TestMarkReadAccess(t *testing.T) {
 		t.Errorf("MarkRead() in foreign chat error = %v, want ErrChatNotFound", err)
 	}
 
-	chats := &chatsStub{access: chatAccess(domain.WriteMembers, false)}
-	if err := newTestService(chats, &messagesStub{}).MarkRead(ctx, admin(), uuid.New(), 3); err != nil {
-		t.Errorf("MarkRead() by admin returned error: %v", err)
-	}
-	if chats.read != 0 {
-		t.Errorf("admin read mark stored: %d", chats.read)
+	for _, v := range []*Viewer{admin(), teacher()} {
+		chats := &chatsStub{access: chatAccess(domain.WriteMembers, false)}
+		if err := newTestService(chats, &messagesStub{}).MarkRead(ctx, v, uuid.New(), 3); err != nil {
+			t.Errorf("MarkRead() by %s returned error: %v", v.Role, err)
+		}
+		if chats.read != 0 {
+			t.Errorf("%s read mark stored: %d", v.Role, chats.read)
+		}
 	}
 }
 
-// TestListMembersAccess - участников видят участник и админ, чужак - нет.
+// TestListMembersAccess - участников видят участник и персонал, чужак - нет.
 func TestListMembersAccess(t *testing.T) {
 	ctx := context.Background()
 	members := []string{"i25s0001", "i25s0002"}
@@ -74,7 +76,9 @@ func TestListMembersAccess(t *testing.T) {
 	if _, err := foreign.ListMembers(ctx, student(), uuid.New()); !errors.Is(err, domain.ErrChatNotFound) {
 		t.Errorf("ListMembers() by stranger error = %v, want ErrChatNotFound", err)
 	}
-	if got, err := foreign.ListMembers(ctx, admin(), uuid.New()); err != nil || len(got) != 2 {
-		t.Errorf("ListMembers() by admin = %v, %v", got, err)
+	for _, v := range []*Viewer{admin(), teacher()} {
+		if got, err := foreign.ListMembers(ctx, v, uuid.New()); err != nil || len(got) != 2 {
+			t.Errorf("ListMembers() by %s = %v, %v", v.Role, got, err)
+		}
 	}
 }

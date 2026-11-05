@@ -19,7 +19,7 @@ var log = logger.ComponentLogger("chat.hub")
 type Subscriber struct {
 	userID string
 	chats  []uuid.UUID
-	all    bool // Поток администратора: события всех чатов, и созданных после подписки
+	all    bool // Поток персонала: события всех чатов, и созданных после подписки
 	events chan domain.Event
 	done   chan struct{}
 	closed bool // Под мьютексом хаба
@@ -64,7 +64,7 @@ func (h *Hub) Subscribe(userID string, chats []uuid.UUID) *Subscriber {
 	return h.subscribe(&Subscriber{userID: userID, chats: slices.Clone(chats)})
 }
 
-// SubscribeAll подписывает поток администратора на все чаты, в том числе на
+// SubscribeAll подписывает поток персонала на все чаты, в том числе на
 // те, что заведёт синхронизация после подписки.
 func (h *Hub) SubscribeAll(userID string) *Subscriber {
 	return h.subscribe(&Subscriber{userID: userID, all: true})

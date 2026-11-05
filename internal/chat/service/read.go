@@ -9,7 +9,7 @@ import (
 )
 
 // MarkRead отмечает чат прочитанным до seq и сообщает об этом другим
-// устройствам пользователя. У администратора, который не участник, отметки
+// устройствам пользователя. У персонала, который не участник, отметки
 // нет - запрос ничего не меняет.
 func (s *Service) MarkRead(ctx context.Context, v *Viewer, chatID uuid.UUID, seq int64) error {
 	op := logger.NewLogOp(ctx, log, "MarkRead")
@@ -20,7 +20,7 @@ func (s *Service) MarkRead(ctx context.Context, v *Viewer, chatID uuid.UUID, seq
 		return err
 	}
 	if !acc.Member {
-		if v.Admin {
+		if v.Staff {
 			return nil
 		}
 		logFailure(op, domain.ErrChatNotFound, "chat access denied")
@@ -42,7 +42,7 @@ func (s *Service) MarkRead(ctx context.Context, v *Viewer, chatID uuid.UUID, seq
 }
 
 // ListMembers возвращает участников чата по имени. Видят их участники и
-// администратор.
+// персонал.
 func (s *Service) ListMembers(ctx context.Context, v *Viewer, chatID uuid.UUID) ([]domain.Member, error) {
 	op := logger.NewLogOp(ctx, log, "ListMembers")
 

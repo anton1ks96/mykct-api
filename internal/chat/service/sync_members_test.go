@@ -17,7 +17,8 @@ type chatsStub struct {
 	last    *domain.MemberSync
 	access  *domain.ChatAccess
 	members []string
-	read    int64 // Отметка прочтения пользователя
+	read    int64                // Отметка прочтения пользователя
+	all     []domain.ChatSummary // Все чаты - их видит персонал
 }
 
 func (s *chatsStub) SyncMembers(_ context.Context, sync *domain.MemberSync) (domain.SyncResult, error) {
@@ -31,7 +32,7 @@ func (s *chatsStub) ListByMember(context.Context, string) ([]domain.ChatSummary,
 }
 
 func (s *chatsStub) ListAll(context.Context) ([]domain.ChatSummary, error) {
-	return nil, nil
+	return s.all, nil
 }
 
 func (s *chatsStub) FindAccess(context.Context, uuid.UUID, string) (*domain.ChatAccess, error) {

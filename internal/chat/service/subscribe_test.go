@@ -46,20 +46,22 @@ func TestSubscribeFollowsMembershipChange(t *testing.T) {
 	}
 }
 
-// TestSubscribeAdminGetsNewChats - поток администратора видит чат, которого не
-// было при подписке.
-func TestSubscribeAdminGetsNewChats(t *testing.T) {
-	events := hub.New(8, 5)
-	svc := NewService(&chatsStub{}, &messagesStub{}, &attachmentsStub{}, &storageStub{}, events, nil, testConfig)
+// TestSubscribeStaffGetsNewChats - поток администратора и преподавателя видит
+// чат, которого не было при подписке.
+func TestSubscribeStaffGetsNewChats(t *testing.T) {
+	for _, v := range []*Viewer{admin(), teacher()} {
+		events := hub.New(8, 5)
+		svc := NewService(&chatsStub{}, &messagesStub{}, &attachmentsStub{}, &storageStub{}, events, nil, testConfig)
 
-	sub, _, err := svc.Subscribe(context.Background(), admin())
-	if err != nil {
-		t.Fatalf("Subscribe() returned error: %v", err)
-	}
+		sub, _, err := svc.Subscribe(context.Background(), v)
+		if err != nil {
+			t.Fatalf("Subscribe() by %s returned error: %v", v.Role, err)
+		}
 
-	created := uuid.New()
-	events.Publish(created, domain.Event{Type: domain.EventMessage, ChatID: created, Seq: 1})
-	if ev := <-sub.Events(); ev.ChatID != created {
-		t.Errorf("admin stream got %+v, want the new chat", ev)
+		created := uuid.New()
+		events.Publish(created, domain.Event{Type: domain.EventMessage, ChatID: created, Seq: 1})
+		if ev := <-sub.Events(); ev.ChatID != created {
+			t.Errorf("%s stream got %+v, want the new chat", v.Role, ev)
+		}
 	}
 }

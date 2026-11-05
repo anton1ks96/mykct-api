@@ -332,6 +332,7 @@ func viewer(c *gin.Context) *service.Viewer {
 		Name:           user.Username,
 		Role:           user.Role,
 		Admin:          user.Role == authdomain.RoleAdmin,
+		Staff:          user.Role == authdomain.RoleAdmin || user.Role == authdomain.RoleTeacher,
 		Student:        user.Role == authdomain.RoleStudent,
 		AcademicGroup:  user.AcademicGroup,
 		Profile:        user.Profile,

@@ -27,7 +27,7 @@ var SyncedKinds = []string{KindGroup, KindCourse, KindProfile, KindEnglish}
 const (
 	// WriteMembers - пишут все участники.
 	WriteMembers = "members"
-	// WriteAdmins - пишут только администраторы, остальные читают.
+	// WriteAdmins - пишут только администраторы и преподаватели, остальные читают.
 	WriteAdmins = "admins"
 )
 
@@ -68,7 +68,7 @@ type Member struct {
 // неудалённым сообщением.
 type ChatSummary struct {
 	Chat
-	LastReadSeq int64    // У администратора, который не участник, равна LastSeq
+	LastReadSeq int64    // У персонала, который не участник, равна LastSeq
 	UnreadCount int64    // Неудалённые сообщения новее отметки прочтения
 	LastMessage *Message // nil - сообщений нет
 }
