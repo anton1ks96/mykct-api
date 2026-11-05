@@ -1,0 +1,301 @@
+package service
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/anton1ks96/mykct-api/internal/redmine/domain"
+)
+
+// at - время относительно начала окна опроса.
+var windowStart = time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+
+func at(minutes int) time.Time { return windowStart.Add(time.Duration(minutes) * time.Minute) }
+
+// testWatch - разбор для пользователя 282 с окном от windowStart.
+func testWatch() watchContext {
+	return watchContext{userID: "i25s0001", me: 282, since: windowStart,
+		statuses: map[int64]string{1: "ToDo", 3: "Review", 4: "Correction"}}
+}
+
+// attr - изменение поля в журнале.
+func attr(name, from, to string) domain.JournalDetail {
+	return domain.JournalDetail{Property: "attr", Name: name, OldValue: from, NewValue: to}
+}
+
+// myIssue - задача на пользователе 282, созданная до окна им самим.
+func myIssue(journals ...domain.Journal) *domain.Issue {
+	return &domain.Issue{ID: 9962, Subject: "Сверстать главную", Author: domain.Ref{ID: 282},
+		AssignedTo: &domain.Ref{ID: 282}, CreatedOn: at(-60), Journals: journals}
+}
+
+var teacher = domain.Ref{ID: 12, Name: "Петрова Анна"}
+
+// TestDetectEvents - какие изменения задачи становятся push.
+func TestDetectEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		issue *domain.Issue
+		keys  []string
+		kinds []string
+		body  string
+	}{
+		{"чужая задача", &domain.Issue{ID: 1, AssignedTo: &domain.Ref{ID: 7}, Author: teacher, CreatedOn: at(1)}, nil, nil, ""},
+		{"на группе", &domain.Issue{ID: 1, AssignedTo: &domain.Ref{ID: 900}, Author: teacher, CreatedOn: at(1)}, nil, nil, ""},
+		{"создана другим сразу на меня",
+			&domain.Issue{ID: 1, Subject: "Новая", AssignedTo: &domain.Ref{ID: 282}, Author: teacher, CreatedOn: at(1)},
+			[]string{"a:c:1"}, []string{domain.EventAssigned}, "Петрова Анна: новая задача на вас"},
+		{"создана мной на себя",
+			&domain.Issue{ID: 1, AssignedTo: &domain.Ref{ID: 282}, Author: domain.Ref{ID: 282}, CreatedOn: at(1)}, nil, nil, ""},
+		{"создана до окна",
+			&domain.Issue{ID: 1, AssignedTo: &domain.Ref{ID: 282}, Author: teacher, CreatedOn: at(-1)}, nil, nil, ""},
+		{"переназначена на меня",
+			myIssue(domain.Journal{ID: 5, User: teacher, CreatedOn: at(2), Details: []domain.JournalDetail{attr("assigned_to_id", "7", "282")}}),
+			[]string{"a:j:5"}, []string{domain.EventAssigned}, "Петрова Анна: задача назначена на вас"},
+		{"туда и обратно - одно событие",
+			myIssue(
+				domain.Journal{ID: 5, User: teacher, CreatedOn: at(2), Details: []domain.JournalDetail{attr("assigned_to_id", "7", "282")}},
+				domain.Journal{ID: 6, User: teacher, CreatedOn: at(3), Details: []domain.JournalDetail{attr("assigned_to_id", "282", "7")}},
+				domain.Journal{ID: 7, User: teacher, CreatedOn: at(4), Details: []domain.JournalDetail{attr("assigned_to_id", "7", "282")}},
+			),
+			[]string{"a:j:7"}, []string{domain.EventAssigned}, ""},
+		{"создана на меня, потом переназначена - без события о создании",
+			&domain.Issue{ID: 1, AssignedTo: &domain.Ref{ID: 282}, Author: teacher, CreatedOn: at(1), Journals: []domain.Journal{
+				{ID: 8, User: teacher, CreatedOn: at(2), Details: []domain.JournalDetail{attr("assigned_to_id", "7", "282")}}}},
+			[]string{"a:j:8"}, []string{domain.EventAssigned}, ""},
+		{"комментарий преподавателя",
+			myIssue(domain.Journal{ID: 9, User: teacher, Notes: "Поправьте\nотступы", CreatedOn: at(5)}),
+			[]string{"j:9"}, []string{domain.EventComment}, "Петрова Анна: Поправьте отступы"},
+		{"смена статуса",
+			myIssue(domain.Journal{ID: 10, User: teacher, CreatedOn: at(5), Details: []domain.JournalDetail{attr("status_id", "3", "4")}}),
+			[]string{"j:10"}, []string{domain.EventStatus}, "Петрова Анна: статус «Review» → «Correction»"},
+		{"статус и комментарий",
+			myIssue(domain.Journal{ID: 11, User: teacher, Notes: "Есть замечания", CreatedOn: at(5),
+				Details: []domain.JournalDetail{attr("status_id", "3", "4")}}),
+			[]string{"j:11"}, []string{domain.EventComment}, "Петрова Анна: статус «Review» → «Correction». Есть замечания"},
+		{"назначение с комментарием - одно событие",
+			myIssue(domain.Journal{ID: 12, User: teacher, Notes: "Возьмите", CreatedOn: at(5),
+				Details: []domain.JournalDetail{attr("assigned_to_id", "", "282")}}),
+			[]string{"a:j:12"}, []string{domain.EventAssigned}, ""},
+		{"свой комментарий и чужое до окна",
+			myIssue(
+				domain.Journal{ID: 13, User: domain.Ref{ID: 282}, Notes: "Готово", CreatedOn: at(5)},
+				domain.Journal{ID: 14, User: teacher, Notes: "Старое", CreatedOn: at(-5)},
+			), nil, nil, ""},
+		{"чужое изменение срока", myIssue(domain.Journal{ID: 15, User: teacher, CreatedOn: at(5),
+			Details: []domain.JournalDetail{attr("due_date", "", "2026-11-20")}}), nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := detectEvents(testWatch(), tc.issue)
+
+			var keys, kinds []string
+			for _, e := range events {
+				keys = append(keys, e.Key)
+				kinds = append(kinds, e.Kind)
+				if e.UserID != "i25s0001" || e.IssueID != tc.issue.ID || !e.SendAt.Equal(e.OccurredAt) ||
+					!e.ExpiresAt.After(e.OccurredAt) || !strings.HasPrefix(e.Title, "#") {
+					t.Errorf("malformed event %+v", e)
+				}
+			}
+			if !slices.Equal(keys, tc.keys) || !slices.Equal(kinds, tc.kinds) {
+				t.Fatalf("events = %v %v, want %v %v", keys, kinds, tc.keys, tc.kinds)
+			}
+			if tc.body != "" && events[0].Body != tc.body {
+				t.Errorf("body = %q, want %q", events[0].Body, tc.body)
+			}
+		})
+	}
+}
+
+// watchService - сервис с привязкой i25s0001 (Redmine id 282) и курсором cursor.
+func watchService(t *testing.T, redmine *redmineStub, cursor time.Time) (*Service, *accountsStub, *notificationsStub, *notifierStub) {
+	t.Helper()
+
+	accounts := newAccountsStub()
+	svc := newTestService(t, redmine, accounts)
+	linkedAccount(t, svc, accounts, "i25s0001", fakeKey, time.Now())
+	account := accounts.accounts["i25s0001"]
+	account.PollCursor = cursor
+	accounts.accounts["i25s0001"] = account
+
+	notifications := newNotificationsStub()
+	notifier := &notifierStub{}
+	svc.notifications = notifications
+	svc.notifier = notifier
+	if redmine.statuses == nil {
+		redmine.statuses = testStatuses
+	}
+
+	return svc, accounts, notifications, notifier
+}
+
+// TestPollAccount - окно с запасом назад, фильтры по числовому id, события в
+// очередь, курсор - по часам Redmine.
+func TestPollAccount(t *testing.T) {
+	cursor := at(0)
+	serverNow := at(7)
+	var queries []domain.IssueQuery
+	redmine := &redmineStub{
+		issues: func(_ string, q domain.IssueQuery) (*domain.IssuePage, error) {
+			queries = append(queries, q)
+			if q.AssignedTo != "" {
+				return &domain.IssuePage{Issues: []domain.Issue{{ID: 9962, UpdatedOn: at(5)}}, Total: 1, ServerTime: serverNow}, nil
+			}
+			return &domain.IssuePage{Issues: []domain.Issue{{ID: 9962, UpdatedOn: at(5)}, {ID: 77, UpdatedOn: at(6)}},
+				Total: 2, ServerTime: serverNow}, nil
+		},
+		journals: func(_ string, id int64) (*domain.Issue, error) {
+			if id == 77 {
+				return nil, domain.ErrForbidden
+			}
+			return myIssue(domain.Journal{ID: 9, User: teacher, Notes: "Поправьте", CreatedOn: at(5)}), nil
+		},
+	}
+	svc, accounts, notifications, _ := watchService(t, redmine, cursor)
+
+	account := accounts.accounts["i25s0001"]
+	svc.pollAccount(context.Background(), &account)
+
+	if len(queries) != 2 || queries[0].AssignedTo != "282" || queries[1].UpdatedBy != "282" {
+		t.Fatalf("unexpected queries %+v", queries)
+	}
+	for _, q := range queries {
+		if q.Status != "*" || !q.SortAsc || !q.UpdatedSince.Equal(cursor.Add(-pollOverlap)) || q.Limit != 100 {
+			t.Errorf("unexpected query %+v", q)
+		}
+	}
+	if redmine.count("journals") != 2 {
+		t.Errorf("journals fetched %d times, want once per issue", redmine.count("journals"))
+	}
+	if keys := notifications.keys(); !slices.Equal(keys, []string{"j:9"}) {
+		t.Errorf("queued %v, want [j:9]", keys)
+	}
+	if got := accounts.accounts["i25s0001"].PollCursor; !got.Equal(serverNow) {
+		t.Errorf("cursor = %v, want Redmine time %v", got, serverNow)
+	}
+}
+
+// TestPollAccountFailureKeepsCursor - сбой второго запроса не сдвигает курсор и
+// ничего не кладёт в очередь: следующий прогон разберёт окно заново.
+func TestPollAccountFailureKeepsCursor(t *testing.T) {
+	cursor := at(0)
+	redmine := &redmineStub{
+		issues: func(_ string, q domain.IssueQuery) (*domain.IssuePage, error) {
+			if q.UpdatedBy != "" {
+				return nil, domain.ErrUnavailable
+			}
+			return &domain.IssuePage{Issues: []domain.Issue{{ID: 9962, UpdatedOn: at(5)}}, ServerTime: at(7)}, nil
+		},
+		journals: func(string, int64) (*domain.Issue, error) {
+			return myIssue(domain.Journal{ID: 9, User: teacher, Notes: "Поправьте", CreatedOn: at(5)}), nil
+		},
+	}
+	svc, accounts, notifications, _ := watchService(t, redmine, cursor)
+
+	account := accounts.accounts["i25s0001"]
+	svc.pollAccount(context.Background(), &account)
+
+	if got := accounts.accounts["i25s0001"].PollCursor; !got.Equal(cursor) {
+		t.Errorf("cursor moved to %v after a failed poll", got)
+	}
+	if len(notifications.keys()) != 0 {
+		t.Errorf("failed poll queued %v", notifications.keys())
+	}
+}
+
+// TestChangedIssuesPaging - следующая страница - от updated_on последней задачи;
+// при упоре в предел страниц курсор встаёт на последнюю разобранную.
+func TestChangedIssuesPaging(t *testing.T) {
+	var queries []domain.IssueQuery
+	page := func(from int) []domain.Issue {
+		issues := make([]domain.Issue, maxPageLimit)
+		for i := range issues {
+			issues[i] = domain.Issue{ID: int64(from + i), UpdatedOn: at(from + i)}
+		}
+		return issues
+	}
+	redmine := &redmineStub{
+		issues: func(_ string, q domain.IssueQuery) (*domain.IssuePage, error) {
+			queries = append(queries, q)
+			if q.UpdatedBy != "" {
+				return &domain.IssuePage{ServerTime: at(10000)}, nil
+			}
+			return &domain.IssuePage{Issues: page(len(queries) * 100), ServerTime: at(10000)}, nil
+		},
+		journals: func(_ string, id int64) (*domain.Issue, error) { return &domain.Issue{ID: id}, nil },
+	}
+	svc, accounts, _, _ := watchService(t, redmine, at(0))
+
+	account := accounts.accounts["i25s0001"]
+	svc.pollAccount(context.Background(), &account)
+
+	if len(queries) != maxIssuePages+1 {
+		t.Fatalf("queries = %d, want %d pages and the second filter", len(queries), maxIssuePages)
+	}
+	if !queries[1].UpdatedSince.Equal(at(199)) || queries[1].Offset != 0 {
+		t.Errorf("second page = %+v, want keyset from the last updated_on", queries[1])
+	}
+	if got := accounts.accounts["i25s0001"].PollCursor; !got.Equal(at(599)) {
+		t.Errorf("capped cursor = %v, want the last processed %v", got, at(599))
+	}
+}
+
+// TestSendDue - событие уходит один раз, с данными для перехода к задаче.
+func TestSendDue(t *testing.T) {
+	svc, _, notifications, notifier := watchService(t, &redmineStub{}, at(0))
+	now := time.Now().UTC()
+	if _, err := notifications.Add(context.Background(), []domain.Notification{
+		{UserID: "i25s0001", Key: "j:9", Kind: domain.EventComment, IssueID: 9962, Title: "#9962 Сверстать главную",
+			Body: "Петрова Анна: Поправьте", OccurredAt: now, SendAt: now},
+		{UserID: "i25s0001", Key: "j:1", Kind: domain.EventComment, IssueID: 1, OccurredAt: now.Add(-13 * time.Hour),
+			SendAt: now.Add(-13 * time.Hour)},
+	}); err != nil {
+		t.Fatalf("Add() returned error: %v", err)
+	}
+
+	for range 2 {
+		svc.sendDue(context.Background())
+	}
+
+	if len(notifier.sent) != 1 {
+		t.Fatalf("sent %d pushes, want 1 (the stale one is dropped, the fresh one is not repeated)", len(notifier.sent))
+	}
+	msg := notifier.sent[0]
+	if msg.Title != "#9962 Сверстать главную" || msg.Body != "Петрова Анна: Поправьте" || msg.Thread != "redmine:9962" ||
+		msg.Channel != "redmine" || msg.Data["type"] != "redmine_issue" || msg.Data["issue_id"] != "9962" ||
+		msg.Data["event"] != domain.EventComment || !slices.Equal(notifier.to[0], []string{"i25s0001"}) {
+		t.Errorf("unexpected push %+v to %v", msg, notifier.to[0])
+	}
+}
+
+// TestWatchOnce - опрашиваются только активные студенты, повтор окна не задваивает push.
+func TestWatchOnce(t *testing.T) {
+	redmine := &redmineStub{
+		issues: func(key string, q domain.IssueQuery) (*domain.IssuePage, error) {
+			if q.UpdatedBy != "" {
+				return &domain.IssuePage{ServerTime: time.Now()}, nil
+			}
+			return &domain.IssuePage{Issues: []domain.Issue{{ID: 9962, UpdatedOn: time.Now()}}, ServerTime: time.Now()}, nil
+		},
+		journals: func(string, int64) (*domain.Issue, error) {
+			issue := myIssue(domain.Journal{ID: 9, User: teacher, Notes: "Поправьте", CreatedOn: time.Now().Add(-time.Minute)})
+			return issue, nil
+		},
+	}
+	svc, accounts, _, notifier := watchService(t, redmine, time.Now().Add(-time.Hour))
+	linkedAccount(t, svc, accounts, "i25s0002", fakeKey, time.Now())
+
+	for range 2 {
+		svc.watchOnce(context.Background())
+	}
+
+	if redmine.count("journals") != 2 {
+		t.Errorf("journals fetched %d times, want once per run for the active student only", redmine.count("journals"))
+	}
+	if len(notifier.sent) != 1 {
+		t.Errorf("sent %d pushes, want 1", len(notifier.sent))
+	}
+}

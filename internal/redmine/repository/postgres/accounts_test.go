@@ -11,11 +11,14 @@ import (
 	"github.com/anton1ks96/mykct-api/internal/redmine/domain"
 )
 
+// moduleTables - таблицы модуля; очередь ссылается на привязки, чистятся вместе.
+var moduleTables = []string{"redmine_accounts", "redmine_notifications"}
+
 // newAccountRepo поднимает репозиторий на чистых таблицах модуля.
 func newAccountRepo(t *testing.T) *AccountRepository {
 	t.Helper()
 
-	return NewAccountRepository(pgtest.DB(t, "redmine_accounts"))
+	return NewAccountRepository(pgtest.DB(t, moduleTables...))
 }
 
 // account собирает привязку пользователя с ключом и курсором.
@@ -151,5 +154,44 @@ func TestAccountTouchAndExpiry(t *testing.T) {
 	}
 	if _, err := repo.Get(ctx, "i25s0001"); !errors.Is(err, domain.ErrNotLinked) {
 		t.Errorf("Get() after Delete error = %v, want ErrNotLinked", err)
+	}
+}
+
+// TestAccountPollableAndCursor - опрашиваются только активные живые привязки
+// указанных пользователей, курсор назад не ходит.
+func TestAccountPollableAndCursor(t *testing.T) {
+	repo := newAccountRepo(t)
+	ctx := context.Background()
+	cursor := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+
+	for _, a := range []*domain.Account{
+		account("i25s0001", 1, "k1", cursor),
+		account("i25s0002", 2, "k2", cursor),
+		account("i25s0003", 3, "k3", cursor),
+	} {
+		if err := repo.Upsert(ctx, a); err != nil {
+			t.Fatalf("Upsert() returned error: %v", err)
+		}
+	}
+	if err := repo.MarkInvalid(ctx, "i25s0002", []byte("k2")); err != nil {
+		t.Fatalf("MarkInvalid() returned error: %v", err)
+	}
+
+	got, err := repo.Pollable(ctx, []string{"i25s0001", "i25s0002", "i25s0009"})
+	if err != nil {
+		t.Fatalf("Pollable() returned error: %v", err)
+	}
+	if len(got) != 1 || got[0].UserID != "i25s0001" {
+		t.Errorf("Pollable() = %+v, want only i25s0001", got)
+	}
+
+	later, earlier := cursor.Add(time.Hour), cursor.Add(-time.Hour)
+	for _, c := range []time.Time{later, earlier} {
+		if err := repo.AdvanceCursor(ctx, "i25s0001", c); err != nil {
+			t.Fatalf("AdvanceCursor() returned error: %v", err)
+		}
+	}
+	if a, _ := repo.Get(ctx, "i25s0001"); !a.PollCursor.Equal(later) {
+		t.Errorf("cursor = %v, want %v", a.PollCursor, later)
 	}
 }

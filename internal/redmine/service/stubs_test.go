@@ -3,10 +3,13 @@ package service
 import (
 	"bytes"
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	authdomain "github.com/anton1ks96/mykct-api/internal/auth/domain"
+	notificationservice "github.com/anton1ks96/mykct-api/internal/notification/service"
 	"github.com/anton1ks96/mykct-api/internal/platform/config"
 	"github.com/anton1ks96/mykct-api/internal/redmine/domain"
 	"github.com/anton1ks96/mykct-api/pkg/sealbox"
@@ -186,6 +189,113 @@ func (a *accountsStub) Touch(_ context.Context, userID string, verifiedAt, expir
 	return nil
 }
 
+func (a *accountsStub) Pollable(_ context.Context, userIDs []string) ([]domain.Account, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []domain.Account
+	for _, id := range userIDs {
+		if account, ok := a.accounts[id]; ok && account.State == domain.AccountActive {
+			out = append(out, account)
+		}
+	}
+	return out, nil
+}
+
+func (a *accountsStub) AdvanceCursor(_ context.Context, userID string, cursor time.Time) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if account, ok := a.accounts[userID]; ok && cursor.After(account.PollCursor) {
+		account.PollCursor = cursor
+		a.accounts[userID] = account
+	}
+	return nil
+}
+
+// notificationsStub - очередь push в памяти с теми же правилами, что в SQL.
+type notificationsStub struct {
+	mu    sync.Mutex
+	items []domain.Notification
+	sent  map[string]bool
+}
+
+func newNotificationsStub() *notificationsStub {
+	return &notificationsStub{sent: make(map[string]bool)}
+}
+
+func (n *notificationsStub) Add(_ context.Context, items []domain.Notification) (int, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	added := 0
+	for _, item := range items {
+		if !slices.ContainsFunc(n.items, func(x domain.Notification) bool {
+			return x.UserID == item.UserID && x.Key == item.Key
+		}) {
+			n.items = append(n.items, item)
+			added++
+		}
+	}
+	return added, nil
+}
+
+func (n *notificationsStub) Due(_ context.Context, now, notBefore time.Time, limit int) ([]domain.Notification, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []domain.Notification
+	for _, item := range n.items {
+		if !n.sent[item.UserID+"/"+item.Key] && !item.SendAt.After(now) && !item.SendAt.Before(notBefore) && len(out) < limit {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+func (n *notificationsStub) Claim(_ context.Context, userID, key string, _ time.Time) (bool, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.sent[userID+"/"+key] {
+		return false, nil
+	}
+	n.sent[userID+"/"+key] = true
+	return true, nil
+}
+
+// keys - ключи событий в очереди по порядку.
+func (n *notificationsStub) keys() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	keys := make([]string, 0, len(n.items))
+	for _, item := range n.items {
+		keys = append(keys, item.Key)
+	}
+	return keys
+}
+
+// notifierStub запоминает разосланные push.
+type notifierStub struct {
+	mu   sync.Mutex
+	sent []notificationservice.Message
+	to   [][]string
+}
+
+func (n *notifierStub) NotifyUsers(_ context.Context, userIDs []string, msg notificationservice.Message) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.sent = append(n.sent, msg)
+	n.to = append(n.to, userIDs)
+	return nil
+}
+
+// studentsStub - активные студенты.
+type studentsStub []string
+
+func (s studentsStub) ActiveStudents(context.Context) ([]authdomain.ActiveStudent, error) {
+	out := make([]authdomain.ActiveStudent, 0, len(s))
+	for _, id := range s {
+		out = append(out, authdomain.ActiveStudent{UserID: id, AcademicGroup: "ИТ25-11"})
+	}
+	return out, nil
+}
+
 // testConfig - настройки модуля для тестов.
 func testConfig() config.RedmineConfig {
 	return config.RedmineConfig{
@@ -208,7 +318,8 @@ func newTestService(t *testing.T, redmine *redmineStub, accounts *accountsStub) 
 		t.Fatalf("sealbox.New() returned error: %v", err)
 	}
 
-	return NewService(accounts, redmine, box, NewLinkQueue(4), testConfig())
+	return NewService(accounts, newNotificationsStub(), redmine, box, NewLinkQueue(4), studentsStub{"i25s0001"},
+		&notifierStub{}, testConfig())
 }
 
 // linkedAccount заводит активную привязку с ключом key, проверенную verifiedAt.

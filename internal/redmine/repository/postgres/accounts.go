@@ -169,6 +169,46 @@ func (r *AccountRepository) Touch(ctx context.Context, userID string, verifiedAt
 	return nil
 }
 
+// Pollable возвращает активные привязки этих пользователей для опроса изменений.
+func (r *AccountRepository) Pollable(ctx context.Context, userIDs []string) ([]domain.Account, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+
+	op := logger.NewLogOp(ctx, log, "Pollable")
+
+	var rows []accountRow
+	err := r.db.SelectContext(ctx, &rows, `SELECT `+accountColumns+` FROM redmine_accounts
+		WHERE state = 'active' AND expires_at > $1 AND user_id = ANY($2)
+		ORDER BY user_id`, time.Now(), userIDs)
+	if err != nil {
+		op.Failed(err).Int("users", len(userIDs)).Msg("failed to list pollable redmine accounts")
+		return nil, fmt.Errorf("failed to list pollable redmine accounts: %w", err)
+	}
+
+	accounts := make([]domain.Account, 0, len(rows))
+	for i := range rows {
+		accounts = append(accounts, *rows[i].toDomain())
+	}
+
+	return accounts, nil
+}
+
+// AdvanceCursor сдвигает курсор опроса только вперёд: опрос, закончившийся
+// позже соседнего, не откатывает его.
+func (r *AccountRepository) AdvanceCursor(ctx context.Context, userID string, cursor time.Time) error {
+	op := logger.NewLogOp(ctx, log, "AdvanceCursor")
+
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE redmine_accounts SET poll_cursor = GREATEST(poll_cursor, $2) WHERE user_id = $1`, userID, cursor)
+	if err != nil {
+		op.Failed(err).Str("user_id", userID).Msg("failed to advance redmine poll cursor")
+		return fmt.Errorf("failed to advance redmine poll cursor: %w", err)
+	}
+
+	return nil
+}
+
 // DeleteExpired удаляет протухшие привязки: пользователь давно не заходил, ключ
 // хранить незачем.
 func (r *AccountRepository) DeleteExpired(ctx context.Context) (int64, error) {

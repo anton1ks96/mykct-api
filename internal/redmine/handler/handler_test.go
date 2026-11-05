@@ -28,9 +28,11 @@ func (noAccounts) Upsert(context.Context, *domain.Account) error { return nil }
 func (noAccounts) Get(context.Context, string) (*domain.Account, error) {
 	return nil, domain.ErrNotLinked
 }
-func (noAccounts) Delete(context.Context, string) error                      { return nil }
-func (noAccounts) MarkInvalid(context.Context, string, []byte) error         { return nil }
-func (noAccounts) Touch(context.Context, string, time.Time, time.Time) error { return nil }
+func (noAccounts) Delete(context.Context, string) error                         { return nil }
+func (noAccounts) MarkInvalid(context.Context, string, []byte) error            { return nil }
+func (noAccounts) Touch(context.Context, string, time.Time, time.Time) error    { return nil }
+func (noAccounts) Pollable(context.Context, []string) ([]domain.Account, error) { return nil, nil }
+func (noAccounts) AdvanceCursor(context.Context, string, time.Time) error       { return nil }
 
 // redmineErr - Redmine, который на любой запрос отвечает err.
 type redmineErr struct{ err error }
@@ -69,7 +71,7 @@ func apiEngine(t *testing.T, enabled bool, redmineErrValue error) *gin.Engine {
 		t.Fatalf("sealbox.New() returned error: %v", err)
 	}
 	cfg := config.RedmineConfig{Enabled: enabled, AccountTTL: time.Hour}
-	svc := service.NewService(noAccounts{}, redmineErr{err: redmineErrValue}, box, service.NewLinkQueue(1), cfg)
+	svc := service.NewService(noAccounts{}, nil, redmineErr{err: redmineErrValue}, box, service.NewLinkQueue(1), nil, nil, cfg)
 	auth := func(c *gin.Context) {
 		authctx.Set(c, &authdomain.UserExtended{ID: "i25s0001", Username: "Студент", Role: authdomain.RoleStudent})
 	}
@@ -210,7 +212,7 @@ func linkedEngine(t *testing.T, redmine cardRedmine) *gin.Engine {
 		State: domain.AccountActive, VerifiedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}}
 
 	cfg := config.RedmineConfig{Enabled: true, URL: "https://pm.example", AccountTTL: time.Hour}
-	svc := service.NewService(accounts, redmine, box, service.NewLinkQueue(1), cfg)
+	svc := service.NewService(accounts, nil, redmine, box, service.NewLinkQueue(1), nil, nil, cfg)
 	auth := func(c *gin.Context) {
 		authctx.Set(c, &authdomain.UserExtended{ID: "i25s0001", Username: "Студент", Role: authdomain.RoleStudent})
 	}

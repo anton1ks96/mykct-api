@@ -23,6 +23,21 @@ type Accounts interface {
 	MarkInvalid(ctx context.Context, userID string, sealedKey []byte) error
 	// Touch отмечает проверку ключа и продлевает срок привязки.
 	Touch(ctx context.Context, userID string, verifiedAt, expiresAt time.Time) error
+	// Pollable возвращает непротухшие активные привязки этих пользователей.
+	Pollable(ctx context.Context, userIDs []string) ([]domain.Account, error)
+	// AdvanceCursor сдвигает курсор опроса только вперёд.
+	AdvanceCursor(ctx context.Context, userID string, cursor time.Time) error
+}
+
+// Notifications - очередь push о задачах. Реализуется postgres.NotificationRepository.
+type Notifications interface {
+	// Add кладёт события; уже известные по ключу пропускаются. Возвращает, сколько новых.
+	Add(ctx context.Context, items []domain.Notification) (int, error)
+	// Due возвращает неотправленные события, срок отправки которых наступил к now и
+	// не раньше notBefore.
+	Due(ctx context.Context, now, notBefore time.Time, limit int) ([]domain.Notification, error)
+	// Claim отмечает событие отправленным. false - его уже забрали.
+	Claim(ctx context.Context, userID, key string, at time.Time) (bool, error)
 }
 
 // Redmine - REST API Redmine от имени пользователя. Ключ API передаётся в

@@ -238,8 +238,14 @@ func main() {
 		redmineSealer = box
 	}
 	redmineAccounts := redminepg.NewAccountRepository(db)
-	redmineSvc := redmineservice.NewService(redmineAccounts, redminerest.NewClient(cfg.Redmine), redmineSealer,
-		redmineLinks, cfg.Redmine)
+	redmineNotifications := redminepg.NewNotificationRepository(db)
+	// Как у чатов: интерфейс заполняется только живой рассылкой
+	var redmineNotifier redmineservice.Notifier
+	if fcmClient != nil {
+		redmineNotifier = notificationSvc
+	}
+	redmineSvc := redmineservice.NewService(redmineAccounts, redmineNotifications, redminerest.NewClient(cfg.Redmine),
+		redmineSealer, redmineLinks, authSvc, redmineNotifier, cfg.Redmine)
 	redmineAPI := redminehandler.NewHandler(redmineSvc, authAPI.Auth(), rateLimiter, cfg.Redmine.Enabled)
 
 	// Роутер и сервер
@@ -257,9 +263,8 @@ func main() {
 	if cfg.Chat.Enabled {
 		cleaners = append(cleaners, chatSvc)
 	}
-	if cfg.Redmine.Enabled {
-		cleaners = append(cleaners, redmineAccounts)
-	}
+	// Ключи Redmine и тексты push чистятся и у выключенного модуля: таблицы есть всегда
+	cleaners = append(cleaners, redmineAccounts, redmineNotifications)
 
 	workers.Add(1)
 	go func() {
@@ -289,6 +294,17 @@ func main() {
 				redmineSvc.RunLinker(workerCtx)
 			}()
 		}
+	}
+
+	// Опрос Redmine нужен только ради push: без рассылки ходить незачем
+	if cfg.Redmine.Enabled && redmineNotifier != nil {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			redmineSvc.RunWatcher(workerCtx)
+		}()
+	} else {
+		logger.Info().Msg("redmine watcher is disabled")
 	}
 
 	// Воркеры гаснут вместе с фичей: ходить на портал ради выключенного незачем

@@ -29,33 +29,43 @@ type Sealer interface {
 
 // Service - юзкейсы Redmine.
 type Service struct {
-	accounts repository.Accounts
-	redmine  repository.Redmine
-	sealer   Sealer
-	links    *LinkQueue
-	locks    *userLocks
-	unlinks  unlinkMarks
-	statuses statusCache
-	cfg      config.RedmineConfig
-	now      func() time.Time
+	accounts      repository.Accounts
+	notifications repository.Notifications
+	redmine       repository.Redmine
+	sealer        Sealer
+	links         *LinkQueue
+	students      ActiveStudents // Кого опрашивать: студенты с живыми сессиями
+	notifier      Notifier       // nil - рассылки нет, опрос не запускается
+	locks         *userLocks
+	unlinks       unlinkMarks
+	statuses      statusCache
+	cfg           config.RedmineConfig
+	now           func() time.Time
 }
 
-// NewService собирает сервис. links - очередь, которую auth наполняет при входе.
+// NewService собирает сервис. links - очередь, которую auth наполняет при входе;
+// notifier может быть nil.
 func NewService(
 	accounts repository.Accounts,
+	notifications repository.Notifications,
 	redmine repository.Redmine,
 	sealer Sealer,
 	links *LinkQueue,
+	students ActiveStudents,
+	notifier Notifier,
 	cfg config.RedmineConfig,
 ) *Service {
 	return &Service{
-		accounts: accounts,
-		redmine:  redmine,
-		sealer:   sealer,
-		links:    links,
-		locks:    &userLocks{},
-		cfg:      cfg,
-		now:      time.Now,
+		accounts:      accounts,
+		notifications: notifications,
+		redmine:       redmine,
+		sealer:        sealer,
+		links:         links,
+		students:      students,
+		notifier:      notifier,
+		locks:         &userLocks{},
+		cfg:           cfg,
+		now:           time.Now,
 	}
 }
 
