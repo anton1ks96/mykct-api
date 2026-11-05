@@ -156,7 +156,10 @@ input, textarea {
   padding: 16px;
   overflow-y: auto;
 }
-.feed:empty::before { content: "Сообщений пока нет"; margin: auto; color: var(--muted); }
+.feed:empty::before { margin: auto; color: var(--muted); }
+.feed[data-state="ready"]:empty::before { content: "Сообщений пока нет"; }
+.feed[data-state="loading"]:empty::before { content: "Загрузка…"; }
+.feed[data-state="error"]:empty::before { content: "Не удалось загрузить сообщения"; }
 .msg {
   align-self: flex-start;
   max-width: min(640px, 85%);
@@ -171,8 +174,10 @@ input, textarea {
 .msg.own time { color: inherit; opacity: .7; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .meta { display: flex; justify-content: flex-end; align-items: baseline; gap: 10px; font-size: 11px; }
-.msg .del { visibility: hidden; }
-.msg:hover .del, .msg:focus-within .del { visibility: visible; }
+/* Прозрачность, а не visibility: скрытая так кнопка остаётся доступна с клавиатуры */
+.msg .del { opacity: 0; }
+.msg:hover .del, .msg:focus-within .del { opacity: 1; }
+@media (hover: none) { .msg .del { opacity: 1; } }
 .msg.deleted { font-style: italic; color: var(--muted); background: none; }
 .msg.pending { opacity: .75; }
 .msg.failed { opacity: 1; border-color: var(--danger); }
@@ -250,9 +255,11 @@ dialog .bar strong { flex: 1; }
   border-radius: 10px;
 }
 
-.back { display: none; }
+.back, #chat-status { display: none; }
 @media (max-width: 720px) {
   #app { grid-template-columns: minmax(0, 1fr); }
   #app.open #sidebar, #app:not(.open) #chat { display: none; }
   .back { display: inline-block; }
+  /* Список со статусом скрыт - «Нет связи» показываем в шапке чата */
+  #chat-status:not(:empty) { display: block; font-size: 12px; }
 }

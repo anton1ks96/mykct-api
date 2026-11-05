@@ -4,10 +4,13 @@ const BASE = '/api/mykct/v1';
 // ApiError - отказ API в общем конверте: code - для логики, message - для человека.
 export class ApiError extends Error {
   constructor(status, body, retryAfter = 0) {
-    super(body?.message || (status ? `Ошибка сервера (${status})` : 'Нет связи с сервером'));
+    const message = body?.message || (status ? `Ошибка сервера (${status})` : 'Нет связи с сервером');
+    const details = body?.details || {};
+    // У VALIDATION_ERROR причина - в details: без неё видно только «Проверьте поля»
+    super(body?.code === 'VALIDATION_ERROR' ? [message, ...Object.values(details)].join('. ') : message);
     this.status = status;
     this.code = body?.code || '';
-    this.details = body?.details || {};
+    this.details = details;
     this.retryAfter = retryAfter;
   }
 }
@@ -24,8 +27,9 @@ export let user = null;
 let access = null;
 let refreshing = null;
 
-// Признак входа: без него при загрузке не спрашиваем токен, которого нет.
-const SESSION_FLAG = 'mykct.chat.session';
+// Признак входа: без него при загрузке не спрашиваем токен, которого нет. Его
+// снятие в одной вкладке другие ловят событием storage.
+export const SESSION_FLAG = 'mykct.chat.session';
 
 function flag(on) {
   try {
@@ -88,6 +92,12 @@ export async function signIn(username, password, remember) {
 export function restore() {
   refreshing ??= call('POST', '/auth/access', {})
     .then((r) => {
+      // Кука одна на браузер: вошли другим аккаунтом в другой вкладке - эта вкладка
+      // ему не принадлежит, тихо становиться им нельзя
+      if (user && r.user.id !== user.id) {
+        access = null;
+        throw new ApiError(401, {code: 'SESSION_NOT_FOUND', message: 'В браузере вошли под другим аккаунтом, войдите заново'});
+      }
       keep(r.access_token, r.expires_in);
       user = r.user;
       return user;
@@ -101,12 +111,17 @@ export function restore() {
   return refreshing;
 }
 
-// signOut отзывает сессию и стирает куку; сбой сети выходу не мешает.
+// signOut отзывает сессию и стирает куку. Не вышло - сессия остаётся, ошибка наверх:
+// иначе пользователь ушёл бы от общего компьютера с живой кукой.
 export async function signOut() {
+  try {
+    await call('POST', '/auth/signout', {});
+  } catch (e) {
+    if (!authLost(e)) throw e; // Сессии и так нет - выходить не из чего
+  }
   access = null;
   user = null;
   flag(false);
-  await call('POST', '/auth/signout', {}).catch(() => {});
 }
 
 // token - access-токен, обновлённый заранее, если жить ему меньше margin.

@@ -1,5 +1,5 @@
 // Веб-клиент чатов МойКЦТ для преподавателей и администраторов.
-import {ApiError, api, authLost, maybeSignedIn, restore, signIn, signOut, stream, user} from './api.js';
+import {ApiError, SESSION_FLAG, api, authLost, maybeSignedIn, restore, signIn, signOut, stream, user} from './api.js';
 import {MAX_FILES, formatSize, forget, label, prepare, renderAttachments} from './attach.js';
 
 const $ = (id) => document.getElementById(id);
@@ -25,32 +25,51 @@ const state = {
   seen: null, // id чата -> последний виденный seq, в localStorage
   search: '',
   files: [], // Выбранные к отправке файлы открытого чата
+  drafts: new Map(), // id чата -> недописанный текст
 };
 
 // ---------- Экраны ----------
+
+const NOTICE_KEY = 'mykct.chat.notice'; // Пояснение для экрана входа сквозь перезагрузку
 
 function show(screen) {
   for (const id of ['login', 'denied', 'app']) $(id).hidden = id !== screen;
 }
 
+function takeNotice() {
+  try {
+    const notice = sessionStorage.getItem(NOTICE_KEY) || '';
+    sessionStorage.removeItem(NOTICE_KEY);
+    return notice;
+  } catch {
+    return '';
+  }
+}
+
+function showLogin(notice) {
+  $('login-error').textContent = notice;
+  show('login');
+}
+
 async function boot() {
+  const notice = takeNotice();
   if (!maybeSignedIn()) {
-    show('login');
+    showLogin(notice);
     return;
   }
   try {
     await restore();
     enter();
   } catch (e) {
-    show('login');
-    if (!authLost(e)) $('login-error').textContent = e.message;
+    showLogin(authLost(e) ? notice : e.message);
   }
 }
 
 function enter() {
-  // Студентам чаты в приложении; сессию сразу отзываем, чтобы не висела месяц
+  // Студентам чаты в приложении; сессию сразу отзываем, чтобы не висела месяц.
+  // Не вышло - флаг входа остался, и следующая загрузка повторит отзыв
   if (!ROLES[user.role]) {
-    signOut();
+    signOut().catch(report);
     show('denied');
     return;
   }
@@ -60,26 +79,30 @@ function enter() {
   show('app');
   loadChats();
   startStream();
+  onVisibility();
 }
 
-// goLogin сбрасывает всё состояние и показывает вход с пояснением.
+// goLogin завершает сессию в вкладке целиком: перезагрузка обрывает очередь
+// отправки, загрузки, поток и таймеры, а черновик не достаётся следующему.
 function goLogin(notice) {
   stopStream();
-  Object.assign(state, {chats: [], byId: new Map(), openId: null, feed: null, seen: null, files: []});
-  state.pending.clear();
-  renderFiles();
-  $('chats').replaceChildren();
-  $('feed').replaceChildren();
-  $('placeholder').hidden = false;
-  $('chat-bar').hidden = $('feed').hidden = $('composer').hidden = true;
-  $('app').classList.remove('open');
-  $('login-error').textContent = notice;
-  show('login');
+  try {
+    if (notice) sessionStorage.setItem(NOTICE_KEY, notice);
+  } catch {
+    // Без хранилища вход просто откроется без пояснения
+  }
+  $('text').value = '';
+  location.reload();
 }
 
 function lost() {
   goLogin('Сессия истекла, войдите заново');
 }
+
+// Вышли в другой вкладке - эта тоже уходит на вход, а не держит сессию в памяти
+window.addEventListener('storage', (e) => {
+  if ((e.key === SESSION_FLAG || e.key === null) && !maybeSignedIn() && user) goLogin('');
+});
 
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -92,7 +115,7 @@ $('login-form').addEventListener('submit', async (e) => {
     form.password.value = '';
     enter();
   } catch (err) {
-    $('login-error').textContent = [err.message, ...Object.values(err.details || {})].join('. ');
+    $('login-error').textContent = err.message;
   } finally {
     button.disabled = false;
   }
@@ -101,7 +124,12 @@ $('login-form').addEventListener('submit', async (e) => {
 $('denied-back').addEventListener('click', () => show('login'));
 
 $('logout').addEventListener('click', async () => {
-  await signOut();
+  try {
+    await signOut();
+  } catch (e) {
+    toast(`Не удалось выйти: ${e.message}`);
+    return;
+  }
   goLogin('');
 });
 
@@ -183,8 +211,21 @@ function isNew(chat) {
 async function loadChats() {
   try {
     const {chats} = await api('GET', '/chats');
-    state.chats = chats;
+    // Поток мог принести сообщения новее снимка списка: их не откатываем
+    const fresher = [];
+    const rest = [];
+    for (const chat of chats) {
+      const old = state.byId.get(chat.id);
+      if (old && old.last_seq > chat.last_seq) {
+        Object.assign(chat, {last_seq: old.last_seq, last_message: old.last_message});
+        fresher.push(chat);
+      } else {
+        rest.push(chat);
+      }
+    }
+    state.chats = [...fresher, ...rest];
     state.byId = new Map(chats.map((c) => [c.id, c]));
+    for (const id of chatNodes.keys()) if (!state.byId.has(id)) chatNodes.delete(id);
     // Первый вход: всё, что уже есть, - не новое
     if (!state.seen) {
       state.seen = Object.fromEntries(chats.map((c) => [c.id, c.last_seq]));
@@ -211,30 +252,75 @@ function preview(msg) {
   return `${msg.sender.name}: ${msg.content || label(msg)}`;
 }
 
-function chatItem(chat) {
+// Узлы списка живут по id чата и обновляются на месте: пересоздание кнопки
+// между нажатием и отпусканием съедало бы клик, а заодно и фокус клавиатуры.
+const chatNodes = new Map();
+
+function chatNode(chat) {
+  let n = chatNodes.get(chat.id);
+  if (!n) {
+    n = {
+      title: el('span', {className: 'title'}),
+      kind: el('span', {className: 'kind'}),
+      preview: el('span', {className: 'preview muted'}),
+      time: el('time', {className: 'time muted'}),
+      dot: el('span', {className: 'dot', title: 'Новые сообщения'}),
+    };
+    n.dot.setAttribute('role', 'img');
+    n.dot.setAttribute('aria-label', 'Новые сообщения');
+    const id = chat.id;
+    n.button = el('button', {type: 'button', className: 'chat', onclick: () => openChat(id)},
+      el('span', {className: 'row'}, n.title, n.kind),
+      el('span', {className: 'row'}, n.preview, n.time, n.dot));
+    n.li = el('li', {}, n.button);
+    chatNodes.set(id, n);
+  }
+
   const last = chat.last_message;
-  const button = el('button', {
-    type: 'button',
-    className: chat.id === state.openId ? 'chat active' : 'chat',
-    onclick: () => openChat(chat.id),
-  },
-  el('span', {className: 'row'},
-    el('span', {className: 'title', textContent: chat.title}),
-    el('span', {className: 'kind', textContent: KINDS[chat.kind] || chat.kind})),
-  el('span', {className: 'row'},
-    el('span', {className: 'preview muted', textContent: preview(last)}),
-    last && el('time', {className: 'time muted', textContent: shortTime(last.created_at)}),
-    isNew(chat) && el('span', {className: 'dot', title: 'Новые сообщения'})));
-  return el('li', {}, button);
+  const active = chat.id === state.openId;
+  n.button.classList.toggle('active', active);
+  if (active) n.button.setAttribute('aria-current', 'true');
+  else n.button.removeAttribute('aria-current');
+  n.title.textContent = chat.title;
+  n.kind.textContent = KINDS[chat.kind] || chat.kind;
+  n.preview.textContent = preview(last);
+  n.time.textContent = last ? shortTime(last.created_at) : '';
+  n.dot.hidden = !isNew(chat);
+  return n.li;
 }
 
+let renderQueued = false;
+
+// renderChats перерисовывает список в ближайшем кадре: события всех чатов
+// приходят пачками, а кадр один.
 function renderChats() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    drawChats();
+  });
+}
+
+// drawChats двигает только узлы не на своём месте: остальные не трогаются.
+function drawChats() {
   const q = state.search.trim().toLowerCase();
-  const items = state.chats.filter((c) => !q || c.title.toLowerCase().includes(q)).map(chatItem);
+  const items = state.chats.filter((c) => !q || c.title.toLowerCase().includes(q)).map(chatNode);
   if (!items.length) {
     items.push(el('li', {className: 'empty muted', textContent: q ? 'Ничего не найдено' : 'Чатов пока нет'}));
   }
-  $('chats').replaceChildren(...items);
+
+  const list = $('chats');
+  let cursor = list.firstChild;
+  for (const li of items) {
+    if (li === cursor) cursor = cursor.nextSibling;
+    else list.insertBefore(li, cursor);
+  }
+  while (cursor) {
+    const next = cursor.nextSibling;
+    cursor.remove();
+    cursor = next;
+  }
 }
 
 $('search').addEventListener('input', (e) => {
@@ -252,18 +338,30 @@ function newFeed(chatId) {
     min: Infinity,
     max: 0,
     hasOlder: false,
+    loaded: false, // Последняя страница легла: до этого живые сообщения только копятся
     loading: false,
     loadingOlder: false,
     catching: false,
+    gen: 0, // Растёт при замене ленты: ответы запросов к прежней выбрасываются
     later: [], // События, пришедшие во время загрузки
+    deleted: new Set(), // Удалённые seq: надгробие побеждает и страницу, снятую до удаления
     refreshed: new Set(), // seq, за свежими ссылками которых уже ходили
+    retry: 0, // Таймер повтора загрузки
+    waitUntil: 0, // Догрузка пропуска - не раньше этого момента (Retry-After)
+    olderAfter: 0, // Подгрузка вверх - не раньше этого момента
   };
+}
+
+function saveDraft() {
+  if (state.openId) state.drafts.set(state.openId, $('text').value);
 }
 
 function openChat(id) {
   const chat = state.byId.get(id);
   if (!chat) return;
   if (state.openId !== id) {
+    saveDraft();
+    clearTimeout(state.feed?.retry);
     state.openId = id;
     state.feed = newFeed(id);
     state.files = [];
@@ -273,13 +371,18 @@ function openChat(id) {
       p.node = null;
       showPending(p);
     }
+    $('text').value = state.drafts.get(id) || '';
+    autosize();
     loadLatest(state.feed);
+  } else if (!state.feed.loaded && !state.feed.loading) {
+    loadLatest(state.feed); // Первая загрузка не удалась - клик по чату повторяет
   }
   $('app').classList.add('open');
   renderHeader(chat);
   markSeen(chat);
   renderChats();
-  if (chat.can_write) $('text').focus();
+  // На телефоне фокус открыл бы клавиатуру поверх ленты
+  if (chat.can_write && matchMedia('(hover: hover)').matches) $('text').focus();
 }
 
 function renderHeader(chat) {
@@ -290,7 +393,19 @@ function renderHeader(chat) {
   $('composer').hidden = !chat.can_write;
 }
 
-$('back').addEventListener('click', () => $('app').classList.remove('open'));
+// «Назад» на узком экране закрывает чат: скрытая лента не грузится и не
+// помечает виденным то, чего пользователь не видит.
+$('back').addEventListener('click', () => {
+  saveDraft();
+  clearTimeout(state.feed?.retry);
+  state.openId = null;
+  state.feed = null;
+  $('feed').replaceChildren();
+  $('placeholder').hidden = false;
+  $('chat-bar').hidden = $('feed').hidden = $('composer').hidden = true;
+  $('app').classList.remove('open');
+  renderChats();
+});
 
 function nearBottom() {
   const box = $('feed');
@@ -301,10 +416,17 @@ function scrollToBottom() {
   $('feed').scrollTop = $('feed').scrollHeight;
 }
 
+// retryDelay - пауза перед повтором: не раньше Retry-After и не чаще раза в 3 с.
+function retryDelay(e) {
+  return Math.max((e?.retryAfter || 0) * 1000, 3000);
+}
+
 // loadLatest грузит последнюю страницу: стыкуется с лентой - сливается, разрыв -
 // лента заменяется. Так же после каждого переподключения потока.
 async function loadLatest(feed) {
   feed.loading = true;
+  clearTimeout(feed.retry);
+  if (!feed.loaded) $('feed').dataset.state = 'loading';
   try {
     const page = await api('GET', `/chats/${feed.chatId}/messages?limit=${PAGE}`);
     if (state.feed !== feed) return;
@@ -314,9 +436,21 @@ async function loadLatest(feed) {
     const stick = fresh || nearBottom();
     for (const m of msgs) upsert(feed, m);
     if (fresh) feed.hasOlder = page.has_more;
+    feed.loaded = true;
+    feed.waitUntil = 0; // Отменённый выше повтор догрузки сделает flushLater
+    $('feed').dataset.state = 'ready';
     if (stick) scrollToBottom();
   } catch (e) {
+    if (state.feed !== feed) return;
     report(e);
+    if (!feed.loaded) $('feed').dataset.state = 'error';
+    // Без повтора пустая лента так и осталась бы пустой, а отложенное - неразобранным
+    feed.retry = setTimeout(() => {
+      if (state.feed !== feed || feed.loading) return;
+      if (feed.loaded) flushLater(feed);
+      else loadLatest(feed);
+    }, retryDelay(e));
+    return;
   } finally {
     feed.loading = false;
   }
@@ -327,28 +461,35 @@ async function loadLatest(feed) {
 // loadOlder догружает историю вверх, не сдвигая то, что на экране.
 async function loadOlder() {
   const feed = state.feed;
-  if (!feed || !feed.hasOlder || feed.loadingOlder || feed.loading) return;
+  if (!feed || !feed.loaded || !feed.hasOlder || feed.loadingOlder || feed.loading) return;
+  if (Date.now() < feed.olderAfter) return;
   feed.loadingOlder = true;
+  const gen = feed.gen;
   try {
     const page = await api('GET', `/chats/${feed.chatId}/messages?before_seq=${feed.min}&limit=${PAGE}`);
-    if (state.feed !== feed) return;
+    if (state.feed !== feed || feed.gen !== gen) return;
     const box = $('feed');
     const height = box.scrollHeight;
     for (const m of page.messages) upsert(feed, m);
     feed.hasOlder = page.has_more;
     box.scrollTop += box.scrollHeight - height;
   } catch (e) {
+    // Сразу не повторяем: следующую попытку даст прокрутка, и не раньше паузы
+    feed.olderAfter = Date.now() + retryDelay(e);
     report(e);
+    return;
   } finally {
     feed.loadingOlder = false;
   }
   fillViewport(feed);
 }
 
-// fillViewport догружает историю, пока лента не заполнит экран: иначе нечем скроллить.
+// fillViewport догружает историю, пока лента не заполнит экран: иначе нечем
+// скроллить. У скрытой ленты высоты нет - вслепую не грузим.
 function fillViewport(feed) {
   const box = $('feed');
-  if (state.feed === feed && feed.hasOlder && box.scrollHeight <= box.clientHeight + 50) loadOlder();
+  if (state.feed === feed && feed.hasOlder && box.clientHeight > 0 &&
+    box.scrollHeight <= box.clientHeight + 50) loadOlder();
 }
 
 $('feed').addEventListener('scroll', () => {
@@ -361,12 +502,14 @@ function clearFeed(feed) {
   feed.els.clear();
   feed.min = Infinity;
   feed.max = 0;
+  feed.gen++;
 }
 
 // upsert кладёт сообщение в ленту по seq. Уже показанное не перерисовывается,
 // только надгробие заменяет живое.
 function upsert(feed, msg) {
   if (state.feed !== feed) return;
+  if (!msg.deleted && feed.deleted.has(msg.seq)) msg = {chat_id: msg.chat_id, seq: msg.seq, deleted: true};
   const old = feed.msgs.get(msg.seq);
   if (old && (old.deleted || !msg.deleted)) return;
 
@@ -393,7 +536,8 @@ function nextNode(feed, seq) {
 
 // acceptLive принимает сообщение из потока или ответа на отправку.
 function acceptLive(feed, msg) {
-  if (feed.loading || feed.catching) {
+  // До первой страницы пропуск не отличить от пустой ленты: догрузка пошла бы с начала чата
+  if (!feed.loaded || feed.loading || feed.catching) {
     feed.later.push(msg);
     return;
   }
@@ -409,21 +553,30 @@ function acceptLive(feed, msg) {
 
 // catchUp догружает пропуск после последнего известного seq.
 async function catchUp(feed) {
-  if (feed.catching) return;
+  if (feed.catching || Date.now() < feed.waitUntil) return;
   feed.catching = true;
+  clearTimeout(feed.retry);
   try {
-    for (let more = true; more && state.feed === feed;) {
+    for (let more = true; more;) {
+      const gen = feed.gen;
       const page = await api('GET', `/chats/${feed.chatId}/messages?after_seq=${feed.max}&limit=100`);
       if (state.feed !== feed) return;
+      if (feed.gen !== gen) continue; // Ленту заменили - догоняем уже от её конца
       const stick = nearBottom();
       for (const m of page.messages) upsert(feed, m);
       if (stick) scrollToBottom();
       more = page.has_more && page.messages.length > 0;
     }
   } catch (e) {
-    // Не крутим повтор вхолостую: переподключение потока всё перечитает
-    feed.later = [];
+    if (state.feed !== feed) return;
+    // Поток жив, сорвался только запрос: отложенное держим и повторяем после паузы
     report(e);
+    const delay = retryDelay(e);
+    feed.waitUntil = Date.now() + delay;
+    feed.retry = setTimeout(() => {
+      feed.waitUntil = 0;
+      if (state.feed === feed) catchUp(feed);
+    }, delay);
     return;
   } finally {
     feed.catching = false;
@@ -680,21 +833,25 @@ $('text').addEventListener('keydown', (e) => {
 
 // ---------- Участники ----------
 
+let membersReq = 0; // Номер последнего запроса: ответ прежнего чата не перетирает список
+
 $('members-open').addEventListener('click', async () => {
   const chatId = state.openId;
+  const req = ++membersReq;
   const list = $('members-list');
   $('members-title').textContent = 'Участники';
   list.replaceChildren(el('li', {className: 'muted', textContent: 'Загрузка…'}));
   $('members').showModal();
   try {
     const {members} = await api('GET', `/chats/${chatId}/members`);
+    if (req !== membersReq || state.openId !== chatId) return;
     $('members-title').textContent = `Участники (${members.length})`;
     list.replaceChildren(...(members.length
       ? members.map((m) => el('li', {}, el('span', {textContent: m.name}), el('span', {className: 'muted', textContent: ` · ${m.id}`})))
       : [el('li', {className: 'muted', textContent: 'Участников нет'})]));
   } catch (e) {
-    list.replaceChildren(el('li', {className: 'error', textContent: e.message}));
-    if (authLost(e)) lost();
+    if (authLost(e)) return lost();
+    if (req === membersReq) list.replaceChildren(el('li', {className: 'error', textContent: e.message}));
   }
 });
 
@@ -738,12 +895,17 @@ function onMessage(msg) {
 
 function onDeleted({chat_id: chatId, seq}) {
   const feed = state.feed;
-  if (feed?.chatId === chatId && feed.msgs.has(seq)) upsert(feed, {chat_id: chatId, seq, deleted: true});
+  if (feed?.chatId === chatId) {
+    feed.deleted.add(seq); // Страница, снятая до удаления, не оживит сообщение
+    if (feed.msgs.has(seq)) upsert(feed, {chat_id: chatId, seq, deleted: true});
+  }
   if (state.byId.get(chatId)?.last_message?.seq === seq) refreshSoon();
 }
 
+// setStatus пишет и в список, и в шапку чата: на узком экране виден только один.
 function setStatus(text) {
   $('status').textContent = text;
+  $('chat-status').textContent = text;
 }
 
 let streamCtl = null;
@@ -792,7 +954,12 @@ async function runStream(stop) {
           delay = 1000;
           setStatus('');
         }
-        onEvent(type, data);
+        // Сбой отрисовки одного события не рвёт поток
+        try {
+          onEvent(type, data);
+        } catch (e) {
+          console.error(e);
+        }
       }, alive);
     } catch (e) {
       if (authLost(e)) {
@@ -804,6 +971,7 @@ async function runStream(stop) {
     } finally {
       clearTimeout(watchdog);
       stop.removeEventListener('abort', cut);
+      conn.abort(); // Любой выход из stream() освобождает соединение
     }
 
     if (stop.aborted) return;
@@ -813,15 +981,25 @@ async function runStream(stop) {
   }
 }
 
-// Скрытая вкладка не держит поток зря: лимит потоков общий с телефонами.
 let hiddenTimer = 0;
-document.addEventListener('visibilitychange', () => {
+
+// onVisibility: скрытая вкладка не держит поток зря (лимит потоков общий с
+// телефонами), а вернувшись, помечает открытый чат виденным.
+function onVisibility() {
   clearTimeout(hiddenTimer);
   if (document.hidden) {
     hiddenTimer = setTimeout(stopStream, 3 * 60_000);
-  } else if (!streamCtl && user && !$('app').hidden) {
-    startStream();
+    return;
   }
-});
+  if (!user || $('app').hidden) return;
+  if (!streamCtl) startStream();
+  const open = state.byId.get(state.openId);
+  if (open) {
+    markSeen(open);
+    renderChats();
+  }
+}
+
+document.addEventListener('visibilitychange', onVisibility);
 
 boot();

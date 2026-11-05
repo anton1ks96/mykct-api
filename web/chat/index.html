@@ -51,7 +51,10 @@
       <p id="placeholder" class="placeholder muted">Выберите чат слева</p>
       <header id="chat-bar" class="bar" hidden>
         <button id="back" type="button" class="ghost back">Назад</button>
-        <div class="heading"><strong id="chat-title"></strong> <span id="chat-kind" class="kind"></span></div>
+        <div class="heading">
+          <strong id="chat-title"></strong> <span id="chat-kind" class="kind"></span>
+          <span id="chat-status" class="muted" role="status"></span>
+        </div>
         <button id="members-open" type="button" class="ghost">Участники</button>
       </header>
       <div id="feed" class="feed" hidden></div>
@@ -61,14 +64,14 @@
           <button id="attach" type="button" class="ghost" title="Прикрепить файлы (можно перетащить или вставить)">Файл</button>
           <input id="file-input" type="file" multiple hidden
             accept=".jpg,.jpeg,.png,.heic,.webp,.gif,.mp4,.mov,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip">
-          <textarea id="text" rows="1" placeholder="Сообщение" aria-label="Сообщение"></textarea>
+          <textarea id="text" rows="1" placeholder="Сообщение" aria-label="Сообщение" autocomplete="off"></textarea>
           <button type="submit">Отправить</button>
         </div>
       </form>
     </section>
   </div>
 
-  <dialog id="members">
+  <dialog id="members" aria-labelledby="members-title">
     <header class="bar">
       <strong id="members-title">Участники</strong>
       <button id="members-close" type="button" class="ghost">Закрыть</button>
