@@ -121,3 +121,17 @@ func chatTitle(chat *domain.Chat, now time.Time) string {
 
 	return fmt.Sprintf("%d курс · %s", course, chat.Title)
 }
+
+// staffTitle дописывает к английскому набор и учебный год из ключа: студенту чат
+// один, а персонал видит все годы и наборы с одинаковым названием.
+func staffTitle(chat *domain.Chat, title string) string {
+	parts := strings.SplitN(chat.ScopeKey, ":", 4) // english:2026:ИТ25:B1.21
+	if chat.Kind != domain.KindEnglish || len(parts) != 4 {
+		return title
+	}
+	year, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return title
+	}
+	return fmt.Sprintf("%s · %s · %d/%02d", title, parts[2], year, (year+1)%100)
+}

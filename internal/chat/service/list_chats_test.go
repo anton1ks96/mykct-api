@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/anton1ks96/mykct-api/internal/chat/domain"
 	"github.com/google/uuid"
@@ -29,5 +30,21 @@ func TestListChatsStaffSeesAll(t *testing.T) {
 	svc := newTestService(&chatsStub{all: []domain.ChatSummary{course}}, &messagesStub{})
 	if views, err := svc.ListChats(context.Background(), student()); err != nil || len(views) != 0 {
 		t.Errorf("ListChats() by student = %+v, %v, want only member chats", views, err)
+	}
+}
+
+// TestStaffEnglishTitle - персонал видит у английского набор и учебный год, у
+// студента название прежнее: его чат английского один.
+func TestStaffEnglishTitle(t *testing.T) {
+	english := domain.ChatSummary{Chat: domain.Chat{
+		ID: uuid.New(), Kind: domain.KindEnglish, ScopeKey: "english:2026:ИТ25:B1.21", Title: "Английский B1.21",
+	}}
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+
+	if got := newChatView(&english, teacher(), now).Title; got != "Английский B1.21 · ИТ25 · 2026/27" {
+		t.Errorf("staff title = %q", got)
+	}
+	if got := newChatView(&english, student(), now).Title; got != "Английский B1.21" {
+		t.Errorf("student title = %q", got)
 	}
 }

@@ -58,10 +58,15 @@ func (s *Service) ListChats(ctx context.Context, v *Viewer) ([]ChatView, error) 
 
 // newChatView собирает чат для выдачи пользователю.
 func newChatView(summary *domain.ChatSummary, v *Viewer, now time.Time) ChatView {
+	title := chatTitle(&summary.Chat, now)
+	if v.Staff {
+		title = staffTitle(&summary.Chat, title)
+	}
+
 	return ChatView{
 		ID:          summary.ID,
 		Kind:        summary.Kind,
-		Title:       chatTitle(&summary.Chat, now),
+		Title:       title,
 		LastSeq:     summary.LastSeq,
 		CanWrite:    canWrite(&summary.Chat, v),
 		UnreadCount: summary.UnreadCount,
