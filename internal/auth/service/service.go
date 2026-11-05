@@ -13,25 +13,35 @@ import (
 
 var log = logger.ComponentLogger("auth.service")
 
+// SignInObserver узнаёт об успешном входе, пока пароль ещё в руках. Узкий
+// интерфейс потребителя: реализуется очередью привязки Redmine, не блокирует.
+type SignInObserver interface {
+	SignedIn(userID, password string)
+}
+
 // Service - юзкейсы аутентификации: вход, выход, ротация и выдача токенов.
 type Service struct {
 	directory       repository.UserDirectory
 	sessions        repository.SessionRepository
+	observer        SignInObserver // nil - о входе никто не узнаёт
 	tokens          *tokenManager
 	accessTokenTTL  time.Duration
 	refreshTokenTTL time.Duration
 	testMode        bool
 }
 
-// NewService собирает сервис аутентификации из хранилищ и настроек.
+// NewService собирает сервис аутентификации из хранилищ и настроек. observer
+// может быть nil.
 func NewService(
 	directory repository.UserDirectory,
 	sessions repository.SessionRepository,
 	cfg config.AuthConfig,
+	observer SignInObserver,
 ) *Service {
 	return &Service{
 		directory:       directory,
 		sessions:        sessions,
+		observer:        observer,
 		tokens:          newTokenManager(cfg.JWTSigningKey, cfg.AccessTokenTTL),
 		accessTokenTTL:  cfg.AccessTokenTTL,
 		refreshTokenTTL: cfg.RefreshTokenTTL,

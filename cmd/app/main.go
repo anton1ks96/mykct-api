@@ -119,7 +119,7 @@ func main() {
 
 	authSessions := authpg.NewSessionRepository(db)
 	authDirectory := authldap.NewDirectory(cfg.LDAP)
-	authSvc := authservice.NewService(authDirectory, authSessions, cfg.Auth)
+	authSvc := authservice.NewService(authDirectory, authSessions, cfg.Auth, nil)
 	authAPI := authhandler.NewHandler(authSvc, rateLimiter)
 
 	// Модуль уведомлений. Без ключа Firebase устройства регистрируются, но

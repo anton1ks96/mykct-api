@@ -67,6 +67,12 @@ func (s *Service) SignIn(ctx context.Context, input SignInInput) (*SignInOutput,
 		return nil, err
 	}
 
+	// 4. Пароль в руках только сейчас: наблюдатель (привязка Redmine) берёт его
+	// без ожидания и не хранит
+	if s.observer != nil {
+		s.observer.SignedIn(user.ID, input.Password)
+	}
+
 	op.Completed().Str("user_id", user.ID).Str("role", user.Role).Msg("signed in")
 
 	return &SignInOutput{
