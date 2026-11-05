@@ -35,6 +35,7 @@ type Service struct {
 	links    *LinkQueue
 	locks    *userLocks
 	unlinks  unlinkMarks
+	statuses statusCache
 	cfg      config.RedmineConfig
 	now      func() time.Time
 }

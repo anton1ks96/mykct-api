@@ -152,3 +152,143 @@ func TestAccountNotLinked(t *testing.T) {
 		t.Errorf("DELETE account = %d, want 204", status)
 	}
 }
+
+// fakeKey - заведомо ненастоящий ключ API.
+const fakeKey = "0123456789abcdef0123456789abcdef01234567"
+
+// linkedAccounts - у студента одна свежая привязка.
+type linkedAccounts struct {
+	noAccounts
+	account domain.Account
+}
+
+func (a linkedAccounts) Get(context.Context, string) (*domain.Account, error) {
+	account := a.account
+	return &account, nil
+}
+
+// cardRedmine - Redmine с одной задачей 9962; остальное - Redmine недоступен.
+type cardRedmine struct {
+	redmineErr
+}
+
+func (cardRedmine) Issue(_ context.Context, key string, id int64) (*domain.Issue, error) {
+	if key != fakeKey {
+		return nil, domain.ErrUnauthorized
+	}
+	if id != 9962 {
+		return nil, domain.ErrNotFound
+	}
+	at := time.Date(2026, 11, 5, 5, 17, 50, 0, time.UTC)
+	return &domain.Issue{
+		ID: 9962, Project: domain.Ref{ID: 593, Name: "Учебный проект"}, Tracker: domain.Ref{ID: 1, Name: "Main"},
+		Status: domain.Status{ID: 3, Name: "Review"}, Priority: domain.Ref{ID: 6, Name: "Средний"},
+		Subject: "Сверстать главную", Author: domain.Ref{ID: 479, Name: "Иванов Иван"},
+		DueDate: "2026-11-06", DoneRatio: 50, CreatedOn: at, UpdatedOn: at,
+		Journals: []domain.Journal{{ID: 1, User: domain.Ref{ID: 12, Name: "Петрова Анна"}, Notes: "Поправьте", CreatedOn: at}},
+	}, nil
+}
+
+func (cardRedmine) Statuses(context.Context, string) ([]domain.Status, error) {
+	return []domain.Status{{ID: 3, Name: "Review"}}, nil
+}
+
+// linkedEngine собирает маршруты для студента с привязкой к redmine.
+func linkedEngine(t *testing.T, redmine cardRedmine) *gin.Engine {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	box, err := sealbox.New(bytes.Repeat([]byte{1}, sealbox.KeySize))
+	if err != nil {
+		t.Fatalf("sealbox.New() returned error: %v", err)
+	}
+	sealed, err := box.Seal([]byte(fakeKey), "i25s0001")
+	if err != nil {
+		t.Fatalf("Seal() returned error: %v", err)
+	}
+	accounts := linkedAccounts{account: domain.Account{UserID: "i25s0001", RedmineUserID: 282, SealedKey: sealed,
+		State: domain.AccountActive, VerifiedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}}
+
+	cfg := config.RedmineConfig{Enabled: true, URL: "https://pm.example", AccountTTL: time.Hour}
+	svc := service.NewService(accounts, redmine, box, service.NewLinkQueue(1), cfg)
+	auth := func(c *gin.Context) {
+		authctx.Set(c, &authdomain.UserExtended{ID: "i25s0001", Username: "Студент", Role: authdomain.RoleStudent})
+	}
+	h := NewHandler(svc, auth, middleware.NewRateLimiter(config.RateLimitConfig{}), true)
+
+	engine := gin.New()
+	h.Init(engine.Group("/api/mykct/v1"))
+
+	return engine
+}
+
+// TestIssueCardJSON - карточка уходит по контракту: null вместо пустых полей,
+// [] вместо пустых списков.
+func TestIssueCardJSON(t *testing.T) {
+	status, body := serve(t, linkedEngine(t, cardRedmine{redmineErr{domain.ErrUnavailable}}),
+		http.MethodGet, "/api/mykct/v1/redmine/issues/9962", "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d: %s", status, body)
+	}
+
+	var card map[string]any
+	if err := json.Unmarshal(body, &card); err != nil {
+		t.Fatalf("failed to decode card: %v", err)
+	}
+	checks := map[string]any{
+		"id": float64(9962), "subject": "Сверстать главную", "assigned_to": nil, "start_date": nil,
+		"due_date": "2026-11-06", "done_ratio": float64(50), "updated_at": "2026-11-05T05:17:50Z",
+		"web_url": "https://pm.example/issues/9962", "description": "",
+	}
+	for key, want := range checks {
+		if card[key] != want {
+			t.Errorf("%s = %#v, want %#v", key, card[key], want)
+		}
+	}
+	for _, key := range []string{"allowed_statuses", "attachments"} {
+		if list, ok := card[key].([]any); !ok || len(list) != 0 {
+			t.Errorf("%s = %#v, want []", key, card[key])
+		}
+	}
+	comments, _ := card["comments"].([]any)
+	if len(comments) != 1 || comments[0].(map[string]any)["status_change"] != nil {
+		t.Errorf("unexpected comments %#v", card["comments"])
+	}
+}
+
+// TestIssueRoutesErrors - кривые параметры и отказы Redmine по задачам.
+func TestIssueRoutesErrors(t *testing.T) {
+	linked := linkedEngine(t, cardRedmine{redmineErr{domain.ErrUnavailable}})
+
+	for _, tc := range []struct {
+		name   string
+		engine *gin.Engine
+		path   string
+		status int
+		code   string
+		field  string
+		text   string
+	}{
+		{"нет привязки", apiEngine(t, true, nil), "/api/mykct/v1/redmine/issues", 403, CodeNotLinked, "", ""},
+		{"неизвестная область", linked, "/api/mykct/v1/redmine/issues?scope=mine", 400, httpapi.CodeValidationError, "scope", ""},
+		{"страница больше 100", linked, "/api/mykct/v1/redmine/issues?limit=500", 400, httpapi.CodeValidationError, "limit", ""},
+		{"кривой id", linked, "/api/mykct/v1/redmine/issues/abc", 404, CodeIssueNotFound, "", "#abc"},
+		{"чужая задача", linked, "/api/mykct/v1/redmine/issues/1", 404, CodeIssueNotFound, "", "#1"},
+		{"Redmine не отвечает", linked, "/api/mykct/v1/redmine/issues", 503, CodeUnavailable, "", ""},
+		{"кривой проект", linked, "/api/mykct/v1/redmine/projects/0", 404, CodeProjectNotFound, "", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := serve(t, tc.engine, http.MethodGet, tc.path, "")
+			if status != tc.status {
+				t.Fatalf("status = %d, want %d: %s", status, tc.status, body)
+			}
+			apiErr := apiError(t, body)
+			if apiErr.Code != tc.code || !strings.Contains(apiErr.Message, tc.text) {
+				t.Errorf("error = %+v, want code %s with %q", apiErr, tc.code, tc.text)
+			}
+			if tc.field != "" && apiErr.Details[tc.field] == "" {
+				t.Errorf("details %v miss %s", apiErr.Details, tc.field)
+			}
+		})
+	}
+}

@@ -3,9 +3,11 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/anton1ks96/mykct-api/internal/auth/authctx"
 	"github.com/anton1ks96/mykct-api/internal/platform/router/middleware"
+	"github.com/anton1ks96/mykct-api/internal/redmine/domain"
 	"github.com/anton1ks96/mykct-api/internal/redmine/service"
 	"github.com/gin-gonic/gin"
 )
@@ -50,7 +52,95 @@ func (h *Handler) Init(v1 *gin.RouterGroup) {
 		redmine.GET("/account", read, h.getAccount)
 		redmine.POST("/account", link, h.linkAccount)
 		redmine.DELETE("/account", write, h.unlinkAccount)
+		redmine.GET("/projects", read, h.listProjects)
+		redmine.GET("/projects/:id", read, h.getProject)
+		redmine.GET("/issues", read, h.listIssues)
+		redmine.GET("/issues/:id", read, h.getIssue)
 	}
+}
+
+// listProjects отдаёт проекты, где пользователь участник.
+func (h *Handler) listProjects(c *gin.Context) {
+	projects, err := h.service.Projects(c.Request.Context(), authctx.MustFrom(c).ID)
+	if err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	resp := projectsResponse{Projects: make([]refResponse, 0, len(projects))}
+	for _, p := range projects {
+		resp.Projects = append(resp.Projects, toRef(p))
+	}
+
+	c.JSON(http.StatusOK, resp)
+}
+
+// getProject отдаёт трекеры и участников проекта.
+func (h *Handler) getProject(c *gin.Context) {
+	id, ok := idParam(c)
+	if !ok {
+		h.abortWithDomainError(c, domain.ErrProjectNotFound)
+		return
+	}
+
+	project, err := h.service.Project(c.Request.Context(), authctx.MustFrom(c).ID, id)
+	if err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, toProjectResponse(project))
+}
+
+// listIssues отдаёт страницу задач.
+func (h *Handler) listIssues(c *gin.Context) {
+	var req listIssuesRequest
+	if err := c.ShouldBindQuery(&req); err != nil {
+		abortWithValidationError(c, &req, err)
+		return
+	}
+
+	list, err := h.service.Issues(c.Request.Context(), authctx.MustFrom(c).ID, service.ListIssuesInput{
+		Scope:     req.Scope,
+		Status:    req.Status,
+		ProjectID: req.ProjectID,
+		Offset:    req.Offset,
+		Limit:     req.Limit,
+	})
+	if err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	resp := issuesResponse{Issues: make([]issueResponse, 0, len(list.Issues)), Total: list.Total, HasMore: list.HasMore}
+	for i := range list.Issues {
+		resp.Issues = append(resp.Issues, toIssueResponse(&list.Issues[i]))
+	}
+
+	c.JSON(http.StatusOK, resp)
+}
+
+// getIssue отдаёт карточку задачи.
+func (h *Handler) getIssue(c *gin.Context) {
+	id, ok := idParam(c)
+	if !ok {
+		h.abortWithDomainError(c, domain.ErrIssueNotFound)
+		return
+	}
+
+	card, err := h.service.Issue(c.Request.Context(), authctx.MustFrom(c).ID, id)
+	if err != nil {
+		h.abortWithDomainError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, toIssueCardResponse(card))
+}
+
+// idParam разбирает id из пути. Кривой id - просто несуществующий объект.
+func idParam(c *gin.Context) (int64, bool) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	return id, err == nil && id > 0
 }
 
 // getAccount отдаёт состояние привязки.
