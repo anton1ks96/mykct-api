@@ -27,6 +27,9 @@ type Accounts interface {
 	Pollable(ctx context.Context, userIDs []string) ([]domain.Account, error)
 	// AdvanceCursor сдвигает курсор опроса только вперёд.
 	AdvanceCursor(ctx context.Context, userID string, cursor time.Time) error
+	// MarkDueChecked отмечает день колледжа (YYYY-MM-DD), за который собраны
+	// напоминания о сроке.
+	MarkDueChecked(ctx context.Context, userID, day string) error
 }
 
 // Notifications - очередь push о задачах. Реализуется postgres.NotificationRepository.

@@ -32,6 +32,7 @@ func (noAccounts) Delete(context.Context, string) error                         
 func (noAccounts) MarkInvalid(context.Context, string, []byte) error            { return nil }
 func (noAccounts) Touch(context.Context, string, time.Time, time.Time) error    { return nil }
 func (noAccounts) Pollable(context.Context, []string) ([]domain.Account, error) { return nil, nil }
+func (noAccounts) MarkDueChecked(context.Context, string, string) error         { return nil }
 func (noAccounts) AdvanceCursor(context.Context, string, time.Time) error       { return nil }
 
 // redmineErr - Redmine, который на любой запрос отвечает err.

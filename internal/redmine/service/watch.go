@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	authdomain "github.com/anton1ks96/mykct-api/internal/auth/domain"
@@ -27,6 +28,8 @@ const (
 	keyCheckEvery = time.Hour
 	// watchStartupJitter - разброс первого прогона, чтобы перезапуск не бил по Redmine разом.
 	watchStartupJitter = 30 * time.Second
+	// pollFailureLimit - сколько опросов подряд с недоступным Redmine обрывают круг.
+	pollFailureLimit = 3
 )
 
 // ActiveStudents - студенты с живыми сессиями. Узкий интерфейс потребителя:
@@ -79,6 +82,12 @@ func (s *Service) watchOnce(ctx context.Context) {
 		return
 	}
 
+	// Наступившее с прошлого круга (напоминания с задержкой) не ждёт конца опроса
+	sent := s.sendDue(ctx)
+
+	// Несколько опросов подряд с недоступным Redmine - он лежит: остальные
+	// аккаунты не ждут каждый свой таймаут
+	var failures atomic.Int32
 	jobs := make(chan domain.Account)
 	var wg sync.WaitGroup
 	for range pollWorkers {
@@ -86,30 +95,43 @@ func (s *Service) watchOnce(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			for account := range jobs {
-				s.pollAccount(ctx, &account)
+				if err := s.pollAccount(ctx, &account); err != nil {
+					failures.Add(1)
+				} else {
+					failures.Store(0)
+				}
 			}
 		}()
 	}
-	for _, account := range accounts {
+	skipped := 0
+	for i, account := range accounts {
+		if failures.Load() >= pollFailureLimit || ctx.Err() != nil {
+			skipped = len(accounts) - i
+			break
+		}
 		select {
 		case jobs <- account:
 		case <-ctx.Done():
-		}
-		if ctx.Err() != nil {
-			break
 		}
 	}
 	close(jobs)
 	wg.Wait()
 
-	sent := s.sendDue(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	if skipped > 0 {
+		op.Warn().Int("skipped", skipped).Msg("redmine is unavailable, poll round cut short")
+	}
+
+	sent += s.sendDue(ctx)
 
 	op.Debug().Int("accounts", len(accounts)).Int("sent", sent).Msg("redmine watch finished")
 }
 
 // pollAccount разбирает изменения задач пользователя с курсора и кладёт события
-// в очередь. Курсор сдвигается только после успеха обоих запросов.
-func (s *Service) pollAccount(ctx context.Context, account *domain.Account) {
+// в очередь. Ошибка - только «Redmine недоступен»: по ней круг опроса обрывается.
+func (s *Service) pollAccount(ctx context.Context, account *domain.Account) error {
 	op := logger.NewLogOp(ctx, log, "PollAccount")
 
 	// 1. Ключ: открыть и время от времени проверить
@@ -117,33 +139,42 @@ func (s *Service) pollAccount(ctx context.Context, account *domain.Account) {
 	if err != nil {
 		op.Error(err).Str("user_id", account.UserID).Msg("failed to open redmine api key")
 		s.invalidate(ctx, account)
-		return
+		return nil
 	}
 	account.APIKey = string(key)
 	if s.now().Sub(account.VerifiedAt) >= keyCheckEvery {
 		if err := s.verify(ctx, account); err != nil {
-			return
+			return unavailable(err)
 		}
 	}
 
-	// 2. Задачи на мне и задачи, которые я менял, изменённые в окне
+	// 2. Задачи на мне и задачи, которые я менял, изменённые в окне. Окно не старше
+	// предела рассылки: старше всё равно не разошлём
+	now := s.now()
 	rid := strconv.FormatInt(account.RedmineUserID, 10)
 	since := account.PollCursor.Add(-pollOverlap)
+	if floor := now.Add(-notifyMaxAge); since.Before(floor) {
+		since = floor
+	}
 	assigned, err := s.changedIssues(ctx, account, domain.IssueQuery{AssignedTo: rid}, since)
 	if err != nil {
-		op.Warn().Err(s.redmineError(ctx, account, err)).Str("user_id", account.UserID).Msg("failed to poll assigned redmine issues")
-		return
+		err = s.redmineError(ctx, account, err)
+		op.Warn().Err(err).Str("user_id", account.UserID).Msg("failed to poll assigned redmine issues")
+		return unavailable(err)
 	}
 	touched, err := s.changedIssues(ctx, account, domain.IssueQuery{UpdatedBy: rid}, since)
 	if err != nil {
-		op.Warn().Err(s.redmineError(ctx, account, err)).Str("user_id", account.UserID).Msg("failed to poll touched redmine issues")
-		return
+		err = s.redmineError(ctx, account, err)
+		op.Warn().Err(err).Str("user_id", account.UserID).Msg("failed to poll touched redmine issues")
+		return unavailable(err)
 	}
 
-	// 3. События по журналам каждой задачи
+	// 3. События по журналам каждой задачи. Задача, журналы которой не прочитались,
+	// пропускается и держит курсор: следующий прогон разберёт её снова
 	w := watchContext{userID: account.UserID, me: account.RedmineUserID, since: since,
 		reminderDelay: s.cfg.CommentReminderDelay}
 	var events []domain.Notification
+	var held time.Time
 	seen := make(map[int64]bool)
 	for _, issue := range append(assigned.issues, touched.issues...) {
 		if seen[issue.ID] {
@@ -159,35 +190,64 @@ func (s *Service) pollAccount(ctx context.Context, account *domain.Account) {
 			continue
 		}
 		if err != nil {
-			op.Warn().Err(s.redmineError(ctx, account, err)).Str("user_id", account.UserID).Int64("issue_id", issue.ID).
-				Msg("failed to read redmine issue journals")
-			return
+			if err = s.redmineError(ctx, account, err); errors.Is(err, domain.ErrNotLinked) || ctx.Err() != nil {
+				return nil
+			}
+			op.Warn().Err(err).Str("user_id", account.UserID).Int64("issue_id", issue.ID).Msg("failed to read redmine issue journals")
+			if held.IsZero() || issue.UpdatedOn.Before(held) {
+				held = issue.UpdatedOn
+			}
+			continue
 		}
 		events = append(events, detectEvents(w, full)...)
+	}
+
+	// Срок, ставший сегодняшним после утреннего прохода (назначили, перенесли), -
+	// по задачам на мне из того же окна, без лишних запросов
+	for i := range assigned.issues {
+		if event, ok := s.dueEvent(account, &assigned.issues[i], now); ok {
+			events = append(events, event)
+		}
 	}
 
 	added, err := s.notifications.Add(ctx, events)
 	if err != nil {
 		op.Warn().Err(err).Str("user_id", account.UserID).Msg("failed to queue redmine notifications")
-		return
+		return nil
 	}
 
-	// 4. Курсор - по часам Redmine; при упоре в предел страниц - до последней
-	// разобранной задачи, остальное заберёт следующий прогон
+	// 4. Курсор - по часам Redmine, но не дальше непрочитанной задачи и места, где
+	// упёрлись в предел страниц: следующее окно начнётся там
 	cursor := assigned.serverTime
 	for _, page := range []changedPage{assigned, touched} {
-		if page.capped && page.lastUpdated.Before(cursor) {
-			cursor = page.lastUpdated
+		if resume := page.resumeAt(since).Add(pollOverlap); page.capped && resume.Before(cursor) {
+			cursor = resume
 		}
+	}
+	if !held.IsZero() && held.Before(cursor) {
+		cursor = held
 	}
 	if err := s.accounts.AdvanceCursor(ctx, account.UserID, cursor); err != nil {
 		op.Warn().Err(err).Str("user_id", account.UserID).Msg("failed to advance redmine cursor")
-		return
+		return nil
 	}
 
 	if added > 0 {
 		op.Info().Str("user_id", account.UserID).Int("events", added).Msg("redmine events queued")
 	}
+
+	// 5. Сроки: раз в день колледжа
+	s.dueReminders(ctx, account)
+
+	return nil
+}
+
+// unavailable оставляет только «Redmine недоступен»: прочее касается одного аккаунта.
+func unavailable(err error) error {
+	if errors.Is(err, domain.ErrUnavailable) {
+		return err
+	}
+	return nil
 }
 
 // changedPage - задачи, изменённые в окне, по одному фильтру.
@@ -198,9 +258,17 @@ type changedPage struct {
 	lastUpdated time.Time // updated_on последней прочитанной задачи
 }
 
-// changedIssues читает задачи, изменённые с since, по возрастанию updated_on.
-// Следующая страница - от updated_on последней задачи, а не по offset: задача,
-// изменённая между страницами, со смещением потерялась бы.
+// resumeAt - откуда читать после упора в предел страниц. Если все прочитанные задачи
+// изменены в начале окна (массовая правка), окно сдвигается на секунду, иначе встало бы.
+func (p changedPage) resumeAt(since time.Time) time.Time {
+	if p.lastUpdated.After(since) {
+		return p.lastUpdated
+	}
+	return since.Add(time.Second)
+}
+
+// changedIssues читает задачи, изменённые с since, по возрастанию updated_on. Страницы -
+// от updated_on последней задачи: со смещением задача, изменённая между ними, потерялась бы.
 func (s *Service) changedIssues(ctx context.Context, account *domain.Account, q domain.IssueQuery,
 	since time.Time) (changedPage, error) {
 	q.Status = "*"

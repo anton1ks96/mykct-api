@@ -211,6 +211,16 @@ func (a *accountsStub) AdvanceCursor(_ context.Context, userID string, cursor ti
 	return nil
 }
 
+func (a *accountsStub) MarkDueChecked(_ context.Context, userID, day string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if account, ok := a.accounts[userID]; ok {
+		account.DueCheckedOn = day
+		a.accounts[userID] = account
+	}
+	return nil
+}
+
 // notificationsStub - очередь push в памяти с теми же правилами, что в SQL.
 type notificationsStub struct {
 	mu    sync.Mutex

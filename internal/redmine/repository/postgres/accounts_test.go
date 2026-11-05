@@ -195,3 +195,29 @@ func TestAccountPollableAndCursor(t *testing.T) {
 		t.Errorf("cursor = %v, want %v", a.PollCursor, later)
 	}
 }
+
+// TestAccountDueChecked - отметка дня напоминаний о сроке читается обратно.
+func TestAccountDueChecked(t *testing.T) {
+	repo := newAccountRepo(t)
+	ctx := context.Background()
+
+	if err := repo.Upsert(ctx, account("i25s0001", 282, "k", time.Now())); err != nil {
+		t.Fatalf("Upsert() returned error: %v", err)
+	}
+	for range 2 {
+		if err := repo.MarkDueChecked(ctx, "i25s0001", "2026-11-05"); err != nil {
+			t.Fatalf("MarkDueChecked() returned error: %v", err)
+		}
+	}
+	if got, _ := repo.Get(ctx, "i25s0001"); got.DueCheckedOn != "2026-11-05" {
+		t.Errorf("DueCheckedOn = %q", got.DueCheckedOn)
+	}
+
+	// Повторная привязка того же пользователя Redmine отметку не сбрасывает
+	if err := repo.Upsert(ctx, account("i25s0001", 282, "k2", time.Now())); err != nil {
+		t.Fatalf("Upsert() returned error: %v", err)
+	}
+	if got, _ := repo.Get(ctx, "i25s0001"); got.DueCheckedOn != "2026-11-05" {
+		t.Errorf("relink reset DueCheckedOn to %q", got.DueCheckedOn)
+	}
+}

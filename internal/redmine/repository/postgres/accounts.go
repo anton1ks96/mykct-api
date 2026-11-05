@@ -209,6 +209,20 @@ func (r *AccountRepository) AdvanceCursor(ctx context.Context, userID string, cu
 	return nil
 }
 
+// MarkDueChecked отмечает день, за который собраны напоминания о сроке.
+func (r *AccountRepository) MarkDueChecked(ctx context.Context, userID, day string) error {
+	op := logger.NewLogOp(ctx, log, "MarkDueChecked")
+
+	_, err := r.db.ExecContext(ctx, `UPDATE redmine_accounts SET due_checked_on = $2::date
+		WHERE user_id = $1 AND due_checked_on IS DISTINCT FROM $2::date`, userID, day)
+	if err != nil {
+		op.Failed(err).Str("user_id", userID).Msg("failed to mark redmine due check")
+		return fmt.Errorf("failed to mark redmine due check: %w", err)
+	}
+
+	return nil
+}
+
 // DeleteExpired удаляет протухшие привязки: пользователь давно не заходил, ключ
 // хранить незачем.
 func (r *AccountRepository) DeleteExpired(ctx context.Context) (int64, error) {
