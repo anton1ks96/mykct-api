@@ -1,13 +1,17 @@
 name: Deploy web
 
 # Статика веб-клиента чатов: nginx сервера отдаёт /srv/mykct-web/chat как /chat/.
-# Образ API она не трогает, а правки Go не трогают её.
+# Веб опирается на API: push, который меняет и его, публикуется после деплоя API.
 on:
   push:
     branches: [main]
     paths:
       - 'web/chat/**'
       - '.github/workflows/deploy-web.yml'
+  workflow_run:
+    workflows: ['Build and Deploy']
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -17,13 +21,28 @@ concurrency:
 jobs:
   deploy:
     runs-on: self-hosted
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     steps:
+      - name: Wait for API deploy
+        id: gate
+        if: github.event_name == 'push'
+        env:
+          COMMITS: ${{ toJSON(github.event.commits) }}
+        run: |
+          # Пути как у deploy.yml: такой push опубликует workflow_run после API
+          if printf '%s' "$COMMITS" | grep -Eq '\.go"|"go\.(mod|sum)"|"Dockerfile"|"\.github/workflows/deploy\.yml"'; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout web client
+        if: steps.gate.outputs.skip != 'true'
         uses: actions/checkout@v6.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           sparse-checkout: web/chat
 
       - name: Publish
+        if: steps.gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           root=/srv/mykct-web
@@ -35,4 +54,5 @@ jobs:
           rm -rf "$root/chat.old"
 
       - name: Smoke check
+        if: steps.gate.outputs.skip != 'true'
         run: test -s /srv/mykct-web/chat/index.html
