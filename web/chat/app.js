@@ -1,5 +1,6 @@
 // Веб-клиент чатов МойКЦТ для преподавателей и администраторов.
 import {ApiError, api, authLost, maybeSignedIn, restore, signIn, signOut, stream, user} from './api.js';
+import {MAX_FILES, formatSize, forget, label, prepare, renderAttachments} from './attach.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -23,6 +24,7 @@ const state = {
   queue: Promise.resolve(), // Отправка по одному: порядок как набрали
   seen: null, // id чата -> последний виденный seq, в localStorage
   search: '',
+  files: [], // Выбранные к отправке файлы открытого чата
 };
 
 // ---------- Экраны ----------
@@ -63,8 +65,9 @@ function enter() {
 // goLogin сбрасывает всё состояние и показывает вход с пояснением.
 function goLogin(notice) {
   stopStream();
-  Object.assign(state, {chats: [], byId: new Map(), openId: null, feed: null, seen: null});
+  Object.assign(state, {chats: [], byId: new Map(), openId: null, feed: null, seen: null, files: []});
   state.pending.clear();
+  renderFiles();
   $('chats').replaceChildren();
   $('feed').replaceChildren();
   $('placeholder').hidden = false;
@@ -205,11 +208,7 @@ function refreshSoon() {
 
 function preview(msg) {
   if (!msg) return 'Сообщений пока нет';
-  return `${msg.sender.name}: ${msg.content || attachmentsLabel(msg)}`;
-}
-
-function attachmentsLabel(msg) {
-  return msg.attachments?.length ? 'Вложение' : '';
+  return `${msg.sender.name}: ${msg.content || label(msg)}`;
 }
 
 function chatItem(chat) {
@@ -257,6 +256,7 @@ function newFeed(chatId) {
     loadingOlder: false,
     catching: false,
     later: [], // События, пришедшие во время загрузки
+    refreshed: new Set(), // seq, за свежими ссылками которых уже ходили
   };
 }
 
@@ -266,6 +266,8 @@ function openChat(id) {
   if (state.openId !== id) {
     state.openId = id;
     state.feed = newFeed(id);
+    state.files = [];
+    renderFiles();
     $('feed').replaceChildren();
     for (const p of pendingOf(id)) {
       p.node = null;
@@ -439,6 +441,7 @@ function renderMessage(msg) {
 
   const node = el('div', {className: msg.sender.id === user.id ? 'msg own' : 'msg'},
     el('div', {className: 'who', textContent: msg.sender.name}),
+    msg.attachments?.length > 0 && renderAttachments(msg, (media, fallback) => brokenMedia(msg, media, fallback)),
     msg.content && el('div', {className: 'text', textContent: msg.content}));
 
   const meta = el('div', {className: 'meta'},
@@ -453,6 +456,30 @@ function renderMessage(msg) {
   }
   node.append(meta);
   return node;
+}
+
+// brokenMedia - картинка или видео не загрузились. Ссылка живёт 6 ч: один раз
+// перечитать сообщение за свежей, не помогло (HEIC в Chrome) - показать файлом.
+async function brokenMedia(msg, media, fallback) {
+  const feed = state.feed;
+  const node = media.closest('.att') || media;
+  if (feed?.chatId !== msg.chat_id || feed.refreshed.has(msg.seq)) {
+    node.replaceWith(fallback);
+    return;
+  }
+  feed.refreshed.add(msg.seq);
+  try {
+    const page = await api('GET', `/chats/${msg.chat_id}/messages?after_seq=${msg.seq - 1}&limit=1`);
+    const fresh = page.messages[0];
+    const prev = feed.els.get(msg.seq);
+    if (state.feed !== feed || fresh?.seq !== msg.seq || fresh.deleted || !prev) throw new Error('gone');
+    const redrawn = renderMessage(fresh);
+    feed.msgs.set(fresh.seq, fresh);
+    feed.els.set(fresh.seq, redrawn);
+    prev.replaceWith(redrawn);
+  } catch {
+    node.replaceWith(fallback);
+  }
 }
 
 async function removeMessage(msg) {
@@ -480,9 +507,10 @@ function showPending(p) {
       el('span', {className: 'error', textContent: p.error}),
       el('button', {type: 'button', className: 'link', textContent: 'Повторить', onclick: () => retry(p)}));
   } else {
-    meta.append(el('span', {className: 'muted', textContent: 'Отправка…'}));
+    meta.append(el('span', {className: 'muted', textContent: p.status || 'Отправка…'}));
   }
   const node = el('div', {className: p.error ? 'msg own pending failed' : 'msg own pending'},
+    p.files.length > 0 && el('div', {className: 'muted', textContent: p.files.map((f) => f.file.name).join(', ')}),
     p.content && el('div', {className: 'text', textContent: p.content}),
     meta);
 
@@ -502,11 +530,21 @@ function dropPending(chatId, clientId) {
 function submit() {
   const feed = state.feed;
   const content = $('text').value.trim();
-  if (!feed || !content) return;
+  if (!feed || (!content && !state.files.length)) return;
   $('text').value = '';
   autosize();
 
-  const p = {clientId: crypto.randomUUID(), chatId: feed.chatId, content, error: '', node: null};
+  const p = {
+    clientId: crypto.randomUUID(),
+    chatId: feed.chatId,
+    content,
+    files: state.files.map((file) => ({file, id: null, form: null, uploaded: false})),
+    status: '',
+    error: '',
+    node: null,
+  };
+  state.files = [];
+  renderFiles();
   pendingOf(p.chatId).push(p);
   showPending(p);
   scrollToBottom();
@@ -517,17 +555,37 @@ function enqueue(p) {
   state.queue = state.queue.then(() => deliver(p));
 }
 
-// deliver отправляет сообщение; повтор с тем же client_id дубля не создаёт.
+// deliver грузит вложения и отправляет сообщение; повтор с тем же client_id
+// дубля не создаёт, а уже загруженные файлы второй раз не грузятся.
 async function deliver(p) {
-  try {
-    const msg = await api('POST', `/chats/${p.chatId}/messages`, {client_id: p.clientId, content: p.content});
-    // Ответ может быть надгробием без client_id: свой pending снимаем по запросу
-    dropPending(p.chatId, p.clientId);
-    onMessage(msg);
-  } catch (e) {
-    if (authLost(e)) return lost();
-    p.error = e.message;
-    showPending(p);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const ids = await prepare(p.chatId, p.files, (i, n) => {
+        p.status = n > 1 ? `Загрузка ${i} из ${n}…` : 'Загрузка…';
+        showPending(p);
+      });
+      p.status = '';
+      const msg = await api('POST', `/chats/${p.chatId}/messages`, {
+        client_id: p.clientId,
+        content: p.content,
+        attachment_ids: ids,
+      });
+      // Ответ может быть надгробием без client_id: свой pending снимаем по запросу
+      dropPending(p.chatId, p.clientId);
+      onMessage(msg);
+      return;
+    } catch (e) {
+      if (authLost(e)) return lost();
+      // Файл не дошёл до хранилища или заявка протухла: перезалить и повторить раз
+      if (e.code === 'ATTACHMENT_NOT_UPLOADED' && attempt === 0) {
+        forget(p.files, e.details.attachment_ids || '');
+        continue;
+      }
+      p.status = '';
+      p.error = e.message;
+      showPending(p);
+      return;
+    }
   }
 }
 
@@ -536,6 +594,69 @@ function retry(p) {
   showPending(p);
   enqueue(p);
 }
+
+// ---------- Выбор файлов ----------
+
+function addFiles(list) {
+  const files = [...list];
+  if (!files.length) return;
+  const room = MAX_FILES - state.files.length;
+  if (files.length > room) toast(`В сообщении до ${MAX_FILES} вложений`);
+  state.files.push(...files.slice(0, Math.max(room, 0)));
+  renderFiles();
+}
+
+function renderFiles() {
+  $('files').hidden = state.files.length === 0;
+  $('files').replaceChildren(...state.files.map((file, i) => el('span', {className: 'chip'},
+    el('span', {className: 'name', textContent: file.name}),
+    el('span', {className: 'muted', textContent: formatSize(file.size)}),
+    el('button', {
+      type: 'button',
+      title: 'Убрать',
+      textContent: '×',
+      onclick: () => {
+        state.files.splice(i, 1);
+        renderFiles();
+      },
+    }))));
+}
+
+$('attach').addEventListener('click', () => $('file-input').click());
+
+$('file-input').addEventListener('change', (e) => {
+  addFiles(e.target.files);
+  e.target.value = '';
+});
+
+// Картинку из буфера обмена - вложением, текст вставляется как обычно
+$('text').addEventListener('paste', (e) => {
+  if (!e.clipboardData?.files.length) return;
+  e.preventDefault();
+  addFiles(e.clipboardData.files);
+});
+
+function canAttach() {
+  return state.feed != null && !$('app').hidden && !$('composer').hidden;
+}
+
+// Файл, брошенный мимо чата, браузер открыл бы вместо приложения
+document.addEventListener('dragover', (e) => {
+  if (!e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault();
+  $('chat').classList.toggle('drop', canAttach());
+});
+
+document.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) $('chat').classList.remove('drop');
+});
+
+document.addEventListener('drop', (e) => {
+  if (!e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault();
+  $('chat').classList.remove('drop');
+  if (canAttach()) addFiles(e.dataTransfer.files);
+});
 
 function autosize() {
   const text = $('text');

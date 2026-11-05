@@ -56,8 +56,14 @@
       </header>
       <div id="feed" class="feed" hidden></div>
       <form id="composer" class="composer" hidden>
-        <textarea id="text" rows="1" placeholder="Сообщение" aria-label="Сообщение"></textarea>
-        <button type="submit">Отправить</button>
+        <div id="files" class="files" hidden></div>
+        <div class="compose-row">
+          <button id="attach" type="button" class="ghost" title="Прикрепить файлы (можно перетащить или вставить)">Файл</button>
+          <input id="file-input" type="file" multiple hidden
+            accept=".jpg,.jpeg,.png,.heic,.webp,.gif,.mp4,.mov,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip">
+          <textarea id="text" rows="1" placeholder="Сообщение" aria-label="Сообщение"></textarea>
+          <button type="submit">Отправить</button>
+        </div>
       </form>
     </section>
   </div>
