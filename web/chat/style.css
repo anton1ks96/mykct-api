@@ -6,10 +6,12 @@
   --muted: #6b7280;
   --line: #e2e5ea;
   --hover: #eef1f6;
-  --accent: #2563eb;
+  /* Фиолетовый, как в мобильном приложении (Palette.swift: violet и его оттенки) */
+  --accent: #6c5ce7;
   --accent-text: #ffffff;
+  --accent-ink: #6c5ce7; /* Акцент текстом: имена, ссылки */
   --bubble: #ffffff;
-  --own: #dbe7fd;
+  --own: #e8e5ff;
   --danger: #d92d20;
 }
 
@@ -21,9 +23,9 @@
     --muted: #9aa1ab;
     --line: #2a2e36;
     --hover: #22262e;
-    --accent: #4f8df7;
+    --accent-ink: #9b8cff;
     --bubble: #21252d;
-    --own: #1d3557;
+    --own: #4b3fbf;
     --danger: #f97066;
   }
 }
@@ -36,6 +38,8 @@ body {
   color: var(--text);
 }
 [hidden] { display: none !important; }
+:root { accent-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 button {
   font: inherit;
@@ -47,8 +51,8 @@ button {
   color: var(--accent-text);
 }
 button:disabled { opacity: .6; cursor: default; }
-button.ghost { background: transparent; color: var(--accent); padding: 6px 8px; }
-button.link { background: none; padding: 0; font-size: 12px; color: var(--accent); }
+button.ghost { background: transparent; color: var(--accent-ink); padding: 6px 8px; }
+button.link { background: none; padding: 0; font-size: 12px; color: var(--accent-ink); }
 button.link.danger { color: var(--danger); }
 
 input, textarea {
@@ -162,7 +166,9 @@ input, textarea {
   border-radius: 12px;
 }
 .msg.own { align-self: flex-end; background: var(--own); }
-.who { font-size: 12px; font-weight: 600; color: var(--accent); unicode-bidi: isolate; }
+.who { font-size: 12px; font-weight: 600; color: var(--accent-ink); unicode-bidi: isolate; }
+.msg.own .who { display: none; } /* Своё имя не подписываем, как в приложении */
+.msg.own time { color: inherit; opacity: .7; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .meta { display: flex; justify-content: flex-end; align-items: baseline; gap: 10px; font-size: 11px; }
 .msg .del { visibility: hidden; }
