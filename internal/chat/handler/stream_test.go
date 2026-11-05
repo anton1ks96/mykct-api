@@ -3,6 +3,7 @@ package handler
 import (
 	"bufio"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -114,8 +115,8 @@ func (s *streamMessages) MarkDeleted(context.Context, uuid.UUID, int64, string, 
 }
 
 // streamServer поднимает настоящий http.Server с таймаутами timeout вокруг
-// маршрутов чатов. Токен студента живёт tokenTTL.
-func streamServer(t *testing.T, tokenTTL, timeout time.Duration) (*httptest.Server, *service.Service, uuid.UUID, chan struct{}) {
+// маршрутов чатов. Токен студента живёт tokenTTL, ping - раз в ping.
+func streamServer(t *testing.T, tokenTTL, timeout, ping time.Duration) (*httptest.Server, *service.Service, uuid.UUID, chan struct{}) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -135,7 +136,7 @@ func streamServer(t *testing.T, tokenTTL, timeout time.Duration) (*httptest.Serv
 
 	shutdown := make(chan struct{})
 	h := NewHandler(svc, auth, middleware.NewRateLimiter(config.RateLimitConfig{}), cfg, StreamOptions{
-		PingInterval: 50 * time.Millisecond,
+		PingInterval: ping,
 		WriteTimeout: timeout,
 		Shutdown:     shutdown,
 	})
@@ -220,7 +221,7 @@ func waitClosed(t *testing.T, lines <-chan string, timeout time.Duration) {
 // WriteTimeout сервера, шлёт ready, ping и сообщения, а закрывается остановкой
 // сервиса.
 func TestStreamOutlivesServerTimeouts(t *testing.T) {
-	srv, svc, chatID, shutdown := streamServer(t, time.Hour, 200*time.Millisecond)
+	srv, svc, chatID, shutdown := streamServer(t, time.Hour, 200*time.Millisecond, 50*time.Millisecond)
 	lines := openStream(t, srv)
 
 	ready := waitLine(t, lines, "data: ", time.Second)
@@ -253,7 +254,7 @@ func TestStreamOutlivesServerTimeouts(t *testing.T) {
 // TestStreamClosesAtTokenExpiry - поток закрывается к истечению access-токена:
 // дальше клиент переподключается со свежим.
 func TestStreamClosesAtTokenExpiry(t *testing.T) {
-	srv, _, _, _ := streamServer(t, 300*time.Millisecond, 200*time.Millisecond)
+	srv, _, _, _ := streamServer(t, 300*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond)
 	lines := openStream(t, srv)
 
 	waitLine(t, lines, "event: ready", time.Second)
@@ -263,9 +264,35 @@ func TestStreamClosesAtTokenExpiry(t *testing.T) {
 // TestStreamWithoutWriteTimeout - HTTP_WRITE_TIMEOUT=0 значит «без срока», как
 // у net/http: поток не рвётся на первой записи.
 func TestStreamWithoutWriteTimeout(t *testing.T) {
-	srv, _, _, _ := streamServer(t, time.Hour, 0)
+	srv, _, _, _ := streamServer(t, time.Hour, 0, 50*time.Millisecond)
 	lines := openStream(t, srv)
 
 	waitLine(t, lines, "event: ready", time.Second)
 	waitLine(t, lines, ": ping", time.Second)
+}
+
+// TestStreamEndsCleanly - закрытый сервером поток завершается целиком, а не
+// обрывом соединения, даже когда срок последней записи давно истёк: иначе
+// клиент видит сетевую ошибку там, где штатно закрылся поток.
+func TestStreamEndsCleanly(t *testing.T) {
+	srv, _, _, shutdown := streamServer(t, time.Hour, 50*time.Millisecond, time.Hour)
+
+	resp, err := http.Get(srv.URL + "/api/mykct/v1/chats/stream")
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	defer resp.Body.Close()
+
+	body := bufio.NewReader(resp.Body)
+	if line, err := body.ReadString('\n'); err != nil || line != "event: ready\n" {
+		t.Fatalf("first line = %q, %v", line, err)
+	}
+
+	// Ping не будет, срок записи после ready истёк втрое
+	time.Sleep(150 * time.Millisecond)
+	close(shutdown)
+
+	if _, err := io.ReadAll(body); err != nil {
+		t.Errorf("stream ended with %v, want a clean end", err)
+	}
 }

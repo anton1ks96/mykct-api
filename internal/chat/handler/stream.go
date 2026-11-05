@@ -55,6 +55,9 @@ func (h *Handler) stream(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusInternalServerError, httpapi.InternalError())
 		return
 	}
+	// После выхода net/http дописывает последний chunk: со сроком от давней записи
+	// он не уйдёт, и клиент увидит обрыв вместо штатного конца потока
+	defer func() { _ = rc.SetWriteDeadline(h.writeDeadline()) }()
 
 	sub, cursors, err := h.service.Subscribe(ctx, v)
 	if err != nil {
