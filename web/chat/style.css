@@ -183,13 +183,14 @@ input, textarea {
 .msg.failed { opacity: 1; border-color: var(--danger); }
 .composer {
   display: grid;
+  grid-template-columns: minmax(0, 1fr); /* Иначе строка ввода шире экрана телефона */
   gap: 8px;
   padding: 10px 14px;
   background: var(--panel);
   border-top: 1px solid var(--line);
 }
 .compose-row { display: flex; align-items: flex-end; gap: 8px; }
-.compose-row textarea { flex: 1; resize: none; max-height: 160px; }
+.compose-row textarea { flex: 1; min-width: 0; resize: none; max-height: 160px; }
 #chat.drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
 
 /* Вложения */

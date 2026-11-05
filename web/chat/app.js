@@ -1,6 +1,6 @@
 // Веб-клиент чатов МойКЦТ для преподавателей и администраторов.
 import {ApiError, SESSION_FLAG, api, authLost, maybeSignedIn, restore, signIn, signOut, stream, user} from './api.js';
-import {MAX_FILES, formatSize, forget, label, prepare, renderAttachments} from './attach.js';
+import {MAX_FILES, formatSize, forget, label, prepare, renderAttachments, safeURL} from './attach.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -594,7 +594,9 @@ function renderMessage(msg) {
 
   const node = el('div', {className: msg.sender.id === user.id ? 'msg own' : 'msg'},
     el('div', {className: 'who', textContent: msg.sender.name}),
-    msg.attachments?.length > 0 && renderAttachments(msg, (media, fallback) => brokenMedia(msg, media, fallback)),
+    msg.attachments?.length > 0 && renderAttachments(msg,
+      (media, fallback) => brokenMedia(msg, media, fallback),
+      (attId) => openFresh(msg, attId)),
     msg.content && el('div', {className: 'text', textContent: msg.content}));
 
   const meta = el('div', {className: 'meta'},
@@ -622,16 +624,45 @@ async function brokenMedia(msg, media, fallback) {
   }
   feed.refreshed.add(msg.seq);
   try {
-    const page = await api('GET', `/chats/${msg.chat_id}/messages?after_seq=${msg.seq - 1}&limit=1`);
-    const fresh = page.messages[0];
-    const prev = feed.els.get(msg.seq);
-    if (state.feed !== feed || fresh?.seq !== msg.seq || fresh.deleted || !prev) throw new Error('gone');
-    const redrawn = renderMessage(fresh);
-    feed.msgs.set(fresh.seq, fresh);
-    feed.els.set(fresh.seq, redrawn);
-    prev.replaceWith(redrawn);
+    if (!redraw(feed, await refetch(msg))) throw new Error('message gone');
   } catch {
     node.replaceWith(fallback);
+  }
+}
+
+// refetch перечитывает одно сообщение: в ответе свежие ссылки на вложения.
+async function refetch(msg) {
+  const page = await api('GET', `/chats/${msg.chat_id}/messages?after_seq=${msg.seq - 1}&limit=1`);
+  const fresh = page.messages[0];
+  return fresh?.seq === msg.seq && !fresh.deleted ? fresh : null;
+}
+
+// redraw заменяет показанное сообщение свежим; false - его в ленте уже нет.
+function redraw(feed, fresh) {
+  const prev = fresh && state.feed === feed ? feed.els.get(fresh.seq) : null;
+  if (!prev) return false;
+  const node = renderMessage(fresh);
+  feed.msgs.set(fresh.seq, fresh);
+  feed.els.set(fresh.seq, node);
+  prev.replaceWith(node);
+  return true;
+}
+
+// openFresh открывает файл, чья ссылка протухла (живёт 6 ч): вкладка заводится
+// сразу, пока жив жест пользователя, а адрес ей даётся после перечитывания.
+async function openFresh(msg, attId) {
+  const tab = window.open('', '_blank');
+  if (tab) tab.opener = null;
+  try {
+    const fresh = await refetch(msg);
+    if (state.feed) redraw(state.feed, fresh);
+    const url = safeURL(fresh?.attachments.find((a) => a.id === attId)?.url);
+    if (!url) throw new ApiError(404, {message: 'Файл больше недоступен'});
+    if (tab) tab.location.href = url;
+    else toast('Ссылка обновлена, откройте файл ещё раз');
+  } catch (e) {
+    tab?.close();
+    report(e);
   }
 }
 
@@ -654,11 +685,14 @@ function pendingOf(chatId) {
 }
 
 function showPending(p) {
+  // Уже подтверждённый не возвращаем: иначе он повис бы в ленте вторым разом
+  if (!pendingOf(p.chatId).includes(p)) return;
   const meta = el('div', {className: 'meta'});
   if (p.error) {
     meta.append(
       el('span', {className: 'error', textContent: p.error}),
-      el('button', {type: 'button', className: 'link', textContent: 'Повторить', onclick: () => retry(p)}));
+      p.retryable && el('button', {type: 'button', className: 'link', textContent: 'Повторить', onclick: () => retry(p)}),
+      el('button', {type: 'button', className: 'link', textContent: 'Убрать', onclick: () => dismiss(p)}));
   } else {
     meta.append(el('span', {className: 'muted', textContent: p.status || 'Отправка…'}));
   }
@@ -712,6 +746,7 @@ function enqueue(p) {
 // дубля не создаёт, а уже загруженные файлы второй раз не грузятся.
 async function deliver(p) {
   for (let attempt = 0; ; attempt++) {
+    if (!pendingOf(p.chatId).includes(p)) return; // Подтверждён или убран, пока ждал очереди
     try {
       const ids = await prepare(p.chatId, p.files, (i, n) => {
         p.status = n > 1 ? `Загрузка ${i} из ${n}…` : 'Загрузка…';
@@ -736,6 +771,9 @@ async function deliver(p) {
       }
       p.status = '';
       p.error = e.message;
+      // Сеть, перегрузка и сбой сервера проходят повтором, остальные 4xx - нет
+      p.retryable = !(e instanceof ApiError) || e.status === 0 || e.status === 429 || e.status >= 500 ||
+        e.code === 'ATTACHMENT_NOT_UPLOADED';
       showPending(p);
       return;
     }
@@ -748,10 +786,32 @@ function retry(p) {
   enqueue(p);
 }
 
+// dismiss убирает неотправленное и возвращает текст и файлы в форму, если она
+// этого чата и пуста: поправить и отправить заново.
+function dismiss(p) {
+  const list = pendingOf(p.chatId);
+  list.splice(list.indexOf(p), 1);
+  p.node?.remove();
+  if (state.openId !== p.chatId) return;
+  if (!$('text').value) {
+    $('text').value = p.content;
+    autosize();
+  }
+  if (!state.files.length) {
+    state.files = p.files.map((f) => f.file);
+    renderFiles();
+  }
+}
+
 // ---------- Выбор файлов ----------
 
+// Разрешённые расширения - из accept у поля выбора, там тот же список, что на сервере
+const ALLOWED = new Set($('file-input').accept.split(','));
+
 function addFiles(list) {
-  const files = [...list];
+  const all = [...list];
+  const files = all.filter((f) => ALLOWED.has(f.name.slice(f.name.lastIndexOf('.')).toLowerCase()));
+  if (files.length < all.length) toast('Такие файлы не отправить: можно фото, видео mp4/mov и документы');
   if (!files.length) return;
   const room = MAX_FILES - state.files.length;
   if (files.length > room) toast(`В сообщении до ${MAX_FILES} вложений`);
@@ -767,6 +827,7 @@ function renderFiles() {
     el('button', {
       type: 'button',
       title: 'Убрать',
+      ariaLabel: `Убрать ${file.name}`,
       textContent: '×',
       onclick: () => {
         state.files.splice(i, 1);

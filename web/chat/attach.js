@@ -80,17 +80,28 @@ function toBase64(buffer) {
 export async function prepare(chatId, files, onProgress) {
   for (const [i, f] of files.entries()) {
     onProgress(i + 1, files.length);
+    // Форма живёт 15 минут: в протухшую хранилище не примет, нужна новая заявка
+    if (f.id && !f.uploaded && !alive(f.form)) f.id = null;
     if (!f.id) {
       const meta = await describe(f.file);
       const att = await api('POST', `/chats/${chatId}/attachments`, {name: f.file.name, size: f.file.size, ...meta});
       Object.assign(f, {id: att.id, form: att.upload, uploaded: false});
     }
     if (!f.uploaded) {
-      await put(f.form, f.file);
+      try {
+        await put(f.form, f.file);
+      } catch (e) {
+        if (e.status === 403) f.id = null; // Отказ подписи - форма протухла (или часы отстают)
+        throw e;
+      }
       f.uploaded = true;
     }
   }
   return files.map((f) => f.id);
+}
+
+function alive(form) {
+  return Date.parse(form.expires_at) - Date.now() > 60_000;
 }
 
 // forget помечает вложения, которые сервер не нашёл в хранилище: в живую форму
@@ -99,7 +110,7 @@ export function forget(files, ids) {
   const missing = new Set(ids.split(',').map((id) => id.trim().toLowerCase()));
   for (const f of files) {
     if (!missing.has(f.id)) continue;
-    if (Date.parse(f.form.expires_at) - Date.now() > 60_000) f.uploaded = false;
+    if (alive(f.form)) f.uploaded = false;
     else f.id = null;
   }
 }
@@ -136,7 +147,7 @@ export function formatSize(bytes) {
 }
 
 // safeURL пропускает только http(s): javascript: и прочее в href не попадёт.
-function safeURL(raw) {
+export function safeURL(raw) {
   try {
     const url = new URL(raw);
     return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : '';
@@ -153,10 +164,17 @@ function mediaBox(node, att) {
   node.style.aspectRatio = `${att.width} / ${att.height}`;
 }
 
-function fileLink(att, url) {
+// fileLink открывает файл в новой вкладке: протухшая ссылка не уведёт со страницы
+// приложения вместе с неотправленным. Почти протухшую сначала обновляет onStale.
+function fileLink(att, url, onStale) {
   const link = document.createElement('a');
   link.className = 'att file';
-  if (url) link.href = url;
+  if (url) Object.assign(link, {href: url, target: '_blank', rel: 'noopener'});
+  link.addEventListener('click', (e) => {
+    if (Date.parse(att.url_expires_at) - Date.now() > 60_000) return;
+    e.preventDefault();
+    onStale(att.id);
+  });
   link.append(
     Object.assign(document.createElement('span'), {className: 'name', textContent: att.name}),
     Object.assign(document.createElement('span'), {className: 'muted', textContent: formatSize(att.size)}));
@@ -164,8 +182,9 @@ function fileLink(att, url) {
 }
 
 // renderAttachments собирает вложения сообщения; onBroken - картинка или видео не
-// загрузились (истекла ссылка или формат не по силам браузеру).
-export function renderAttachments(msg, onBroken) {
+// загрузились (истекла ссылка или формат не по силам браузеру), onStale - ссылка
+// на файл протухла к моменту клика.
+export function renderAttachments(msg, onBroken, onStale) {
   const box = document.createElement('div');
   box.className = 'atts';
   for (const att of msg.attachments) {
@@ -174,17 +193,17 @@ export function renderAttachments(msg, onBroken) {
       const img = Object.assign(document.createElement('img'), {src: url, alt: att.name, loading: 'lazy', decoding: 'async'});
       mediaBox(img, att);
       if (/^[A-Za-z0-9+/=]+$/.test(att.thumb || '')) img.style.backgroundImage = `url("data:image/jpeg;base64,${att.thumb}")`;
-      img.addEventListener('error', () => onBroken(img, fileLink(att, url)), {once: true});
+      img.addEventListener('error', () => onBroken(img, fileLink(att, url, onStale)), {once: true});
       const link = Object.assign(document.createElement('a'), {className: 'att image', href: url, target: '_blank', rel: 'noopener'});
       link.append(img);
       box.append(link);
     } else if (att.kind === 'video' && url) {
       const video = Object.assign(document.createElement('video'), {className: 'att', src: url, controls: true, preload: 'metadata'});
       mediaBox(video, att);
-      video.addEventListener('error', () => onBroken(video, fileLink(att, url)), {once: true});
+      video.addEventListener('error', () => onBroken(video, fileLink(att, url, onStale)), {once: true});
       box.append(video);
     } else {
-      box.append(fileLink(att, url));
+      box.append(fileLink(att, url, onStale));
     }
   }
   return box;
