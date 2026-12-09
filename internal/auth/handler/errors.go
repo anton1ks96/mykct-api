@@ -56,10 +56,15 @@ func abortWithDomainError(c *gin.Context, err error) {
 	c.AbortWithStatusJSON(mapDomainError(err))
 }
 
+// Тексты отказов валидации.
+const (
+	msgValidationFailed = "Проверьте правильность заполнения полей"
+	msgFieldRequired    = "Поле обязательно"
+)
+
 // abortWithValidationError отвечает разбором ошибок валидации по полям.
 func abortWithValidationError(c *gin.Context, err error) {
-	apiErr := httpapi.NewError(httpapi.CodeValidationError,
-		"Проверьте правильность заполнения полей")
+	apiErr := httpapi.NewError(httpapi.CodeValidationError, msgValidationFailed)
 
 	var validationErrs validator.ValidationErrors
 	if errors.As(err, &validationErrs) {
@@ -73,11 +78,17 @@ func abortWithValidationError(c *gin.Context, err error) {
 	c.AbortWithStatusJSON(http.StatusBadRequest, apiErr)
 }
 
+// abortWithMissingField отвечает так же, как валидатор на пустое обязательное поле.
+func abortWithMissingField(c *gin.Context, field string) {
+	c.AbortWithStatusJSON(http.StatusBadRequest, httpapi.NewError(httpapi.CodeValidationError,
+		msgValidationFailed).WithDetails(map[string]string{field: msgFieldRequired}))
+}
+
 // validationMessage - причина отказа по конкретному полю, на русском.
 func validationMessage(fieldErr validator.FieldError) string {
 	switch fieldErr.Tag() {
 	case "required":
-		return "Поле обязательно"
+		return msgFieldRequired
 	case "min":
 		return fmt.Sprintf("Минимальная длина - %s символов", fieldErr.Param())
 	default:

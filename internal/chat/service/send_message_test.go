@@ -54,11 +54,16 @@ func chatAccess(policy string, member bool) *domain.ChatAccess {
 
 // admin собирает администратора без групп.
 func admin() *Viewer {
-	return &Viewer{ID: "admin1", Name: "Администратор", Role: "admin", Admin: true}
+	return &Viewer{ID: "admin1", Name: "Администратор", Role: "admin", Admin: true, Staff: true}
+}
+
+// teacher собирает преподавателя: видит и пишет как админ, но не удаляет.
+func teacher() *Viewer {
+	return &Viewer{ID: "teacher1", Name: "Преподаватель", Role: "teacher", Staff: true}
 }
 
 // TestSendMessageAccess - участник пишет в чат участников, в канал курса -
-// только админ, чужой чат неотличим от несуществующего.
+// только персонал, чужой чат неотличим от несуществующего.
 func TestSendMessageAccess(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -69,6 +74,7 @@ func TestSendMessageAccess(t *testing.T) {
 		{"участник в чате группы", chatAccess(domain.WriteMembers, true), student(), nil},
 		{"участник в канале курса", chatAccess(domain.WriteAdmins, true), student(), domain.ErrReadOnly},
 		{"админ в канале курса", chatAccess(domain.WriteAdmins, false), admin(), nil},
+		{"преподаватель в канале курса", chatAccess(domain.WriteAdmins, false), teacher(), nil},
 		{"чужой чат", chatAccess(domain.WriteMembers, false), student(), domain.ErrChatNotFound},
 		{"чата нет", nil, student(), domain.ErrChatNotFound},
 	} {
@@ -120,7 +126,7 @@ func TestSendMessageContent(t *testing.T) {
 }
 
 // TestDeleteMessageAdminOnly - удаляет только администратор, и ему не нужно
-// быть участником.
+// быть участником; преподаватель, хоть и видит все чаты, не удаляет.
 func TestDeleteMessageAdminOnly(t *testing.T) {
 	messages := &messagesStub{}
 	svc := newTestService(&chatsStub{access: chatAccess(domain.WriteMembers, true)}, messages)
@@ -131,6 +137,9 @@ func TestDeleteMessageAdminOnly(t *testing.T) {
 	}
 
 	svc = newTestService(&chatsStub{access: chatAccess(domain.WriteMembers, false)}, messages)
+	if err := svc.DeleteMessage(ctx, teacher(), uuid.New(), 3); !errors.Is(err, domain.ErrNotAdmin) {
+		t.Fatalf("DeleteMessage() by teacher error = %v, want ErrNotAdmin", err)
+	}
 	if err := svc.DeleteMessage(ctx, admin(), uuid.New(), 3); err != nil {
 		t.Fatalf("DeleteMessage() by admin returned error: %v", err)
 	}

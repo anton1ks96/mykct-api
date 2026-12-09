@@ -263,7 +263,7 @@ func (r *ChatRepository) ListByMember(ctx context.Context, userID string) ([]dom
 	return summaries(rows), nil
 }
 
-// ListAll возвращает все чаты. Администратор не участник, непрочитанных у него
+// ListAll возвращает все чаты. Персонал не участник, непрочитанных у него
 // нет, поэтому отметка прочтения равна последнему сообщению.
 func (r *ChatRepository) ListAll(ctx context.Context) ([]domain.ChatSummary, error) {
 	op := logger.NewLogOp(ctx, log, "ListAll")

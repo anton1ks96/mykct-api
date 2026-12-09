@@ -17,7 +17,7 @@ const subscribeAttempts = 3
 // Subscribe открывает поток событий для чатов пользователя: сверяет состав,
 // подписывает поток и только потом читает последние номера для события ready.
 // В обратном порядке сообщение между чтением и подпиской потерялось бы.
-// Администратор подписан на все чаты, и на заведённые позже тоже.
+// Персонал подписан на все чаты, и на заведённые позже тоже.
 func (s *Service) Subscribe(ctx context.Context, v *Viewer) (*hub.Subscriber, []domain.ChatCursor, error) {
 	op := logger.NewLogOp(ctx, log, "Subscribe")
 
@@ -25,7 +25,7 @@ func (s *Service) Subscribe(ctx context.Context, v *Viewer) (*hub.Subscriber, []
 		op.Failed(err).Str("user_id", v.ID).Msg("failed to sync chat members")
 	}
 
-	if v.Admin {
+	if v.Staff {
 		sub := s.events.SubscribeAll(v.ID)
 		cursors, err := s.chats.Cursors(ctx, v.ID, true)
 		if err != nil {

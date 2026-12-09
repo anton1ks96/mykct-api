@@ -10,7 +10,7 @@ import (
 )
 
 // ListChats возвращает чаты пользователя, предварительно сверив их состав со
-// снимком групп. Администратору - все чаты.
+// снимком групп. Персоналу (админу, преподавателю) - все чаты.
 func (s *Service) ListChats(ctx context.Context, v *Viewer) ([]ChatView, error) {
 	op := logger.NewLogOp(ctx, log, "ListChats")
 
@@ -23,7 +23,7 @@ func (s *Service) ListChats(ctx context.Context, v *Viewer) ([]ChatView, error) 
 		summaries []domain.ChatSummary
 		err       error
 	)
-	if v.Admin {
+	if v.Staff {
 		summaries, err = s.chats.ListAll(ctx)
 	} else {
 		summaries, err = s.chats.ListByMember(ctx, v.ID)
@@ -58,10 +58,15 @@ func (s *Service) ListChats(ctx context.Context, v *Viewer) ([]ChatView, error) 
 
 // newChatView собирает чат для выдачи пользователю.
 func newChatView(summary *domain.ChatSummary, v *Viewer, now time.Time) ChatView {
+	title := chatTitle(&summary.Chat, now)
+	if v.Staff {
+		title = staffTitle(&summary.Chat, title)
+	}
+
 	return ChatView{
 		ID:          summary.ID,
 		Kind:        summary.Kind,
-		Title:       chatTitle(&summary.Chat, now),
+		Title:       title,
 		LastSeq:     summary.LastSeq,
 		CanWrite:    canWrite(&summary.Chat, v),
 		UnreadCount: summary.UnreadCount,
@@ -71,5 +76,5 @@ func newChatView(summary *domain.ChatSummary, v *Viewer, now time.Time) ChatView
 
 // canWrite - может ли пользователь писать в чат. Участие проверяется до неё.
 func canWrite(chat *domain.Chat, v *Viewer) bool {
-	return v.Admin || chat.WritePolicy == domain.WriteMembers
+	return v.Staff || chat.WritePolicy == domain.WriteMembers
 }

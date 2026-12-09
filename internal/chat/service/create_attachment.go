@@ -94,9 +94,9 @@ func (s *Service) CreateAttachment(ctx context.Context, v *Viewer, in CreateAtta
 	return &AttachmentUpload{Attachment: *att, Form: *form}, nil
 }
 
-// quota - квота пользователя: у администратора её нет.
+// quota - квота пользователя: у персонала её нет.
 func (s *Service) quota(v *Viewer) domain.Quota {
-	if v.Admin {
+	if v.Staff {
 		return domain.Quota{}
 	}
 	return domain.Quota{DayBytes: s.cfg.QuotaDayBytes, WeekBytes: s.cfg.QuotaWeekBytes}

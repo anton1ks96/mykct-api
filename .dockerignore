@@ -4,6 +4,7 @@
 .git
 docker-compose*.yml
 Dockerfile
+web
 README.md
 *-firebase-adminsdk-*.json
 serviceAccount*.json

@@ -18,7 +18,7 @@ import (
 const (
 	// CodeChatNotFound - чата нет или пользователь в нём не участник.
 	CodeChatNotFound = "CHAT_NOT_FOUND"
-	// CodeChatReadOnly - писать в чат может только администратор.
+	// CodeChatReadOnly - писать в чат могут только администраторы и преподаватели.
 	CodeChatReadOnly = "CHAT_READ_ONLY"
 	// CodeMessageNotFound - сообщения с таким номером в чате нет.
 	CodeMessageNotFound = "MESSAGE_NOT_FOUND"
@@ -57,7 +57,7 @@ func (h *Handler) mapDomainError(c *gin.Context, err error) (int, httpapi.APIErr
 			"Чат %s не найден или вы в нём не состоите", c.Param("id"))
 	case errors.Is(err, domain.ErrReadOnly):
 		return http.StatusForbidden, httpapi.NewError(CodeChatReadOnly,
-			"В этом чате пишут только администраторы")
+			"В этом чате пишут только администраторы и преподаватели")
 	case errors.Is(err, domain.ErrNotAdmin):
 		return http.StatusForbidden, httpapi.NewError(httpapi.CodeForbidden,
 			"Удалять сообщения может только администратор")

@@ -1,0 +1,267 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f3f4f6;
+  --panel: #ffffff;
+  --text: #1c1e22;
+  --muted: #6b7280;
+  --line: #e2e5ea;
+  --hover: #eef1f6;
+  /* Фиолетовый, как в мобильном приложении (Palette.swift: violet и его оттенки) */
+  --accent: #6c5ce7;
+  --accent-text: #ffffff;
+  --accent-ink: #3f1fd6; /* Акцент текстом (имена, ссылки): темнее violet, иначе контраст ниже AA */
+  --bubble: #ffffff;
+  --own: #e8e5ff;
+  --danger: #d92d20;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111318;
+    --panel: #191c22;
+    --text: #e6e8eb;
+    --muted: #9aa1ab;
+    --line: #2a2e36;
+    --hover: #22262e;
+    --accent-ink: #9b8cff;
+    --bubble: #21252d;
+    --own: #4b3fbf;
+    --danger: #f97066;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+[hidden] { display: none !important; }
+:root { accent-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 14px;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+button:disabled { opacity: .6; cursor: default; }
+button.ghost { background: transparent; color: var(--accent-ink); padding: 6px 8px; }
+button.link { background: none; padding: 0; font-size: 12px; color: var(--accent-ink); }
+button.link.danger { color: var(--danger); }
+
+input, textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.muted { color: var(--muted); }
+.error { color: var(--danger); }
+
+/* Вход и отказ */
+.screen { min-height: 100%; display: grid; place-items: center; padding: 16px; }
+.card {
+  width: min(380px, 100%);
+  display: grid;
+  gap: 12px;
+  padding: 24px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.card h1 { margin: 0; font-size: 20px; }
+.card p { margin: 0; }
+.card label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.card label.check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text); }
+#login-error:empty { display: none; }
+
+/* Раскладка */
+#app { height: 100%; display: grid; grid-template-columns: 320px minmax(0, 1fr); }
+#sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.me, .heading { flex: 1; min-width: 0; }
+.me { display: grid; }
+.me span { font-size: 12px; }
+#search { margin: 10px 14px 4px; }
+#status { margin: 0; padding: 0 14px 6px; font-size: 12px; }
+#status:empty { display: none; }
+
+/* Список чатов */
+.chats { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+.chats .empty { padding: 14px; }
+.chat {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 14px;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+}
+.chat:hover { background: var(--hover); }
+.chat.active { background: var(--own); }
+.row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.title, .preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+.title { font-weight: 600; }
+.preview, .time { font-size: 13px; }
+.kind {
+  flex: none;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+
+/* Чат */
+#chat { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.placeholder { margin: auto; }
+.heading strong { unicode-bidi: isolate; }
+.feed {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+  overflow-y: auto;
+}
+.feed:empty::before { margin: auto; color: var(--muted); }
+.feed[data-state="ready"]:empty::before { content: "Сообщений пока нет"; }
+.feed[data-state="loading"]:empty::before { content: "Загрузка…"; }
+.feed[data-state="error"]:empty::before { content: "Не удалось загрузить сообщения"; }
+.msg {
+  align-self: flex-start;
+  max-width: min(640px, 85%);
+  padding: 6px 10px;
+  background: var(--bubble);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.msg.own { align-self: flex-end; background: var(--own); }
+.who { font-size: 12px; font-weight: 600; color: var(--accent-ink); unicode-bidi: isolate; }
+.msg.own .who { display: none; } /* Своё имя не подписываем, как в приложении */
+/* На фиолетовом серый и красный не читаются: вторичное - цветом текста, как в iOS */
+.msg.own .muted, .msg.own time, .chat.active .muted, .chat.active .kind { color: inherit; opacity: .8; }
+.msg.own .del { color: inherit; text-decoration: underline; }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.meta { display: flex; justify-content: flex-end; align-items: baseline; gap: 10px; font-size: 11px; }
+/* Прозрачность, а не visibility: скрытая так кнопка остаётся доступна с клавиатуры */
+.msg .del { opacity: 0; }
+.msg:hover .del, .msg:focus-within .del { opacity: 1; }
+@media (hover: none) { .msg .del { opacity: 1; } }
+.msg.deleted { font-style: italic; color: var(--muted); background: none; }
+.msg.own.failed { background: var(--bubble); border-color: var(--danger); }
+.composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr); /* Иначе строка ввода шире экрана телефона */
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+.compose-row { display: flex; align-items: flex-end; gap: 8px; }
+.compose-row textarea { flex: 1; min-width: 0; resize: none; max-height: 160px; }
+#chat.drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
+
+/* Вложения */
+.files { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 2px 2px 10px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.chip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
+.chip button { padding: 0 8px; color: var(--muted); background: none; }
+.atts { display: grid; gap: 6px; margin: 4px 0; }
+.att { display: block; max-width: 100%; border-radius: 8px; }
+.att.image img, video.att {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  max-height: 360px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: var(--hover) center / cover no-repeat;
+}
+.att.file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  color: inherit;
+  text-decoration: none;
+  border: 1px solid var(--line);
+}
+.att.file:hover { background: var(--hover); }
+.att.file .name { overflow-wrap: anywhere; unicode-bidi: isolate; }
+
+/* Участники */
+dialog {
+  width: min(420px, calc(100% - 32px));
+  padding: 0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+dialog::backdrop { background: rgb(0 0 0 / .35); }
+dialog .bar strong { flex: 1; }
+#members-list { list-style: none; margin: 0; padding: 4px 14px 14px; max-height: 60vh; overflow-y: auto; }
+#members-list li { padding: 6px 0; border-bottom: 1px solid var(--line); unicode-bidi: isolate; }
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  padding: 8px 14px;
+  color: var(--bg);
+  background: var(--text);
+  border-radius: 10px;
+}
+
+.back, #chat-status { display: none; }
+@media (max-width: 720px) {
+  #app { grid-template-columns: minmax(0, 1fr); }
+  #app.open #sidebar, #app:not(.open) #chat { display: none; }
+  .back { display: inline-block; }
+  /* Список со статусом скрыт - «Нет связи» показываем в шапке чата */
+  #chat-status:not(:empty) { display: block; font-size: 12px; }
+}

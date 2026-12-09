@@ -17,13 +17,13 @@ type ChatRepository interface {
 	// ListByMember возвращает чаты пользователя с отметкой прочтения и последним
 	// неудалённым сообщением.
 	ListByMember(ctx context.Context, userID string) ([]domain.ChatSummary, error)
-	// ListAll возвращает все чаты - для администратора, который не участник.
+	// ListAll возвращает все чаты - для персонала, который не участник.
 	ListAll(ctx context.Context) ([]domain.ChatSummary, error)
 	// FindAccess возвращает чат и участие в нём пользователя; нет чата -
 	// domain.ErrChatNotFound.
 	FindAccess(ctx context.Context, chatID uuid.UUID, userID string) (*domain.ChatAccess, error)
 	// Cursors возвращает последние номера чатов пользователя; all - всех чатов,
-	// для администратора.
+	// для персонала.
 	Cursors(ctx context.Context, userID string, all bool) ([]domain.ChatCursor, error)
 	// MemberIDs возвращает логины участников чата.
 	MemberIDs(ctx context.Context, chatID uuid.UUID) ([]string, error)
