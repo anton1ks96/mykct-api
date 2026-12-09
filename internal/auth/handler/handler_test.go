@@ -71,7 +71,7 @@ func newTestRouter() (*gin.Engine, *sessionsStub) {
 		AccessTokenTTL:  time.Hour,
 		RefreshTokenTTL: 720 * time.Hour,
 		TestMode:        true,
-	})
+	}, nil)
 
 	engine := gin.New()
 	NewHandler(svc, middleware.NewRateLimiter(config.RateLimitConfig{})).Init(engine.Group("/api/mykct/v1"))
