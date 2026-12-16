@@ -39,7 +39,7 @@ func detectEvents(w watchContext, issue *domain.Issue) []domain.Notification {
 	title := pushTitle(issue)
 	if j := doneTransition(issue); j != nil && !j.CreatedOn.Before(w.since) && !hasResult(issue) {
 		events = append(events, w.event("r:"+strconv.FormatInt(j.ID, 10), domain.EventMissingResult, issue, j.ID, title,
-			"Задача в Done без результата. Добавьте ссылку или опишите выполненную работу в комментарии.", j.CreatedOn))
+			"Задача в Done. Добавьте результат.", j.CreatedOn))
 	}
 
 	// 1. Назначили на меня: последний такой журнал другого человека в окне, а без
