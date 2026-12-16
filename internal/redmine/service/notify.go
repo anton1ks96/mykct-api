@@ -8,6 +8,7 @@ import (
 
 	notificationservice "github.com/anton1ks96/mykct-api/internal/notification/service"
 	"github.com/anton1ks96/mykct-api/internal/redmine/domain"
+	"github.com/anton1ks96/mykct-api/pkg/collegetime"
 	"github.com/anton1ks96/mykct-api/pkg/logger"
 )
 
@@ -47,10 +48,11 @@ func (s *Service) sendDue(ctx context.Context) int {
 		// Напоминание о комментарии решается в момент отправки: Redmine недоступен -
 		// строка ждёт следующего прогона, неактуальное - снимается без push
 		push := true
-		if n.Kind == domain.EventCommentReminder {
+		switch n.Kind {
+		case domain.EventCommentReminder, domain.EventMissingResult, domain.EventDueToday, domain.EventDueSoon:
 			actual, err := s.reminderActual(ctx, n)
 			if err != nil {
-				op.Warn().Err(err).Str("user_id", n.UserID).Int64("issue_id", n.IssueID).Msg("failed to check comment reminder")
+				op.Warn().Err(err).Str("user_id", n.UserID).Int64("issue_id", n.IssueID).Msg("failed to check redmine reminder")
 				continue
 			}
 			push = actual
@@ -100,7 +102,15 @@ func (s *Service) reminderActual(ctx context.Context, n domain.Notification) (bo
 		return false, err
 	}
 
-	return isMyLastJournal(issue, account.RedmineUserID, n.JournalID), nil
+	switch n.Kind {
+	case domain.EventDueToday, domain.EventDueSoon:
+		return dueFor(issue, account.RedmineUserID, s.now()) && issue.DueDate == collegetime.Today(n.SendAt), nil
+	case domain.EventMissingResult:
+		j := doneTransition(issue)
+		return issue.AssignedToID() == account.RedmineUserID && j != nil && j.ID == n.JournalID && !hasResult(issue), nil
+	default:
+		return isMyLastJournal(issue, account.RedmineUserID, n.JournalID), nil
+	}
 }
 
 // pushMessage собирает push: нажатие открывает задачу, уведомления одной задачи

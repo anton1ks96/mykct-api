@@ -225,8 +225,7 @@ type (
 		AccountTTL           time.Duration // Сколько живёт привязка без входа и обращений: срок refresh-сессии
 		PollInterval         time.Duration // Пауза между опросами изменений
 		CommentReminderDelay time.Duration // Через сколько напомнить о комментарии к своему изменению
-		DueReminderHour      int           // Час напоминания о сроке, время колледжа
-		DueSkipStatusIDs     []int64       // Статусы, в которых о сроке не напоминают
+		DueSkipStatusIDs     []int64       // Статусы без отметки просрочки
 	}
 )
 
@@ -599,10 +598,6 @@ func setRedmineFromEnv(cfg *Config) error {
 	}
 	if cfg.Redmine.CommentReminderDelay < time.Minute || cfg.Redmine.CommentReminderDelay > 12*time.Hour {
 		return fmt.Errorf("REDMINE_COMMENT_REMINDER_DELAY must be between 1m and 12h")
-	}
-	cfg.Redmine.DueReminderHour = getEnvAsInt("REDMINE_DUE_REMINDER_HOUR", 9)
-	if cfg.Redmine.DueReminderHour < 0 || cfg.Redmine.DueReminderHour > 23 {
-		return fmt.Errorf("REDMINE_DUE_REMINDER_HOUR must be between 0 and 23")
 	}
 	cfg.Redmine.DueSkipStatusIDs, err = parseIDs(getEnvOrDefault("REDMINE_DUE_SKIP_STATUS_IDS", "3,5"))
 	if err != nil {

@@ -392,8 +392,8 @@ func TestReminderSendCheck(t *testing.T) {
 	}
 }
 
-// TestDueReminders - раз в день колледжа после часа напоминания: задачи на мне
-// со сроком сегодня, кроме статусов без напоминания.
+// TestDueReminders - раз в день колледжа: задачи на мне
+// со сроком сегодня, в том числе Review.
 func TestDueReminders(t *testing.T) {
 	yekt := collegetime.TZ()
 	for _, tc := range []struct {
@@ -402,8 +402,8 @@ func TestDueReminders(t *testing.T) {
 		checked string
 		day     string // ожидаемый день запроса; пусто - запроса нет
 	}{
-		{"до часа напоминания", time.Date(2026, 11, 5, 8, 59, 0, 0, yekt), "", ""},
-		{"после часа", time.Date(2026, 11, 5, 9, 0, 0, 0, yekt), "2026-11-04", "2026-11-05"},
+		{"начало дня", time.Date(2026, 11, 5, 0, 0, 0, 0, yekt), "", "2026-11-05"},
+		{"после полуночи", time.Date(2026, 11, 5, 9, 0, 0, 0, yekt), "2026-11-04", "2026-11-05"},
 		{"уже собрано сегодня", time.Date(2026, 11, 5, 15, 0, 0, 0, yekt), "2026-11-05", ""},
 		// 19:30 UTC - уже следующий день колледжа
 		{"полночь по колледжу", time.Date(2026, 11, 5, 19, 30, 0, 0, time.UTC), "2026-11-05", "2026-11-06"},
@@ -420,9 +420,7 @@ func TestDueReminders(t *testing.T) {
 			}}
 			svc, accounts, notifications, _ := watchService(t, redmine, at(0))
 			svc.now = func() time.Time { return tc.now }
-			if tc.name == "полночь по колледжу" {
-				svc.cfg.DueReminderHour = 0
-			}
+
 			account := accounts.accounts["i25s0001"]
 			account.DueCheckedOn = tc.checked
 
@@ -437,8 +435,8 @@ func TestDueReminders(t *testing.T) {
 			if len(queries) != 1 || queries[0].AssignedTo != "282" || queries[0].Status != "open" || queries[0].DueDate != tc.day {
 				t.Fatalf("unexpected due queries %+v", queries)
 			}
-			if keys := notifications.keys(); !slices.Equal(keys, []string{"d:1:" + tc.day}) {
-				t.Errorf("queued %v, want only the issue outside skip statuses", keys)
+			if keys := notifications.keys(); !slices.Equal(keys, []string{"d:1:" + tc.day, "d2:1:" + tc.day, "d:2:" + tc.day, "d2:2:" + tc.day}) {
+				t.Errorf("queued %v, want both reminders for each issue", keys)
 			}
 			if accounts.accounts["i25s0001"].DueCheckedOn != tc.day {
 				t.Errorf("due day is not marked: %q", accounts.accounts["i25s0001"].DueCheckedOn)
@@ -472,8 +470,8 @@ func TestPollAccountDueToday(t *testing.T) {
 
 	svc.pollAccount(context.Background(), &account)
 
-	if keys := notifications.keys(); !slices.Equal(keys, []string{"d:1:2026-11-05"}) {
-		t.Errorf("queued %v, want only the open issue due today", keys)
+	if keys := notifications.keys(); !slices.Equal(keys, []string{"d2:1:2026-11-05", "d2:2:2026-11-05"}) {
+		t.Errorf("queued %v, want evening reminders for both open issues", keys)
 	}
 }
 

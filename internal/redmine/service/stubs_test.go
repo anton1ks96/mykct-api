@@ -314,7 +314,6 @@ func testConfig() config.RedmineConfig {
 		AccountTTL:           720 * time.Hour,
 		PollInterval:         5 * time.Minute,
 		CommentReminderDelay: 15 * time.Minute,
-		DueReminderHour:      9,
 		DueSkipStatusIDs:     []int64{3, 5},
 	}
 }

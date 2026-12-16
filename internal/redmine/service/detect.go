@@ -37,6 +37,10 @@ func detectEvents(w watchContext, issue *domain.Issue) []domain.Notification {
 	}
 
 	title := pushTitle(issue)
+	if j := doneTransition(issue); j != nil && !j.CreatedOn.Before(w.since) && !hasResult(issue) {
+		events = append(events, w.event("r:"+strconv.FormatInt(j.ID, 10), domain.EventMissingResult, issue, j.ID, title,
+			"Задача в Done без результата. Добавьте ссылку или опишите выполненную работу в комментарии.", j.CreatedOn))
+	}
 
 	// 1. Назначили на меня: последний такой журнал другого человека в окне, а без
 	// журналов о назначении - создание задачи сразу на меня
@@ -93,6 +97,10 @@ func reminderEvents(w watchContext, issue *domain.Issue) []domain.Notification {
 	var events []domain.Notification
 	for i := range issue.Journals {
 		j := &issue.Journals[i]
+		// Для Done действует отдельная проверка результата вместо общего напоминания.
+		if d, ok := j.Detail("status_id"); ok && (strings.EqualFold(strings.TrimSpace(statusName(w.statuses, d.NewValue)), "Done") || (isDone(issue.Status) && d.NewValue == strconv.FormatInt(issue.Status.ID, 10))) {
+			continue
+		}
 		if j.User.ID != w.me || strings.TrimSpace(j.Notes) != "" || !j.ChangesFields() || j.CreatedOn.Before(w.since) {
 			continue
 		}

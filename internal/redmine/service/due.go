@@ -2,8 +2,8 @@ package service
 
 import (
 	"context"
-	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/anton1ks96/mykct-api/internal/redmine/domain"
@@ -11,14 +11,13 @@ import (
 	"github.com/anton1ks96/mykct-api/pkg/logger"
 )
 
-// dueReminders раз в день колледжа после REDMINE_DUE_REMINDER_HOUR ставит напоминания
-// о задачах со сроком сегодня. Ключ с датой не даёт второго за день.
+// dueReminders за один запрос в начале дня планирует оба напоминания.
 func (s *Service) dueReminders(ctx context.Context, account *domain.Account) {
 	op := logger.NewLogOp(ctx, log, "DueReminders")
 
 	now := s.now()
 	today := collegetime.Today(now)
-	if now.In(collegetime.TZ()).Hour() < s.cfg.DueReminderHour || account.DueCheckedOn == today {
+	if account.DueCheckedOn == today {
 		return
 	}
 
@@ -37,9 +36,7 @@ func (s *Service) dueReminders(ctx context.Context, account *domain.Account) {
 		}
 
 		for i := range res.Issues {
-			if event, ok := s.dueEvent(account, &res.Issues[i], now); ok {
-				events = append(events, event)
-			}
+			events = append(events, dueEvents(account, &res.Issues[i], now)...)
 		}
 
 		if len(res.Issues) < query.Limit {
@@ -59,15 +56,25 @@ func (s *Service) dueReminders(ctx context.Context, account *domain.Account) {
 	account.DueCheckedOn = today
 }
 
-// dueEvent - напоминание о сроке задачи на мне: срок сегодня, час наступил, статус не
-// закрыт и не из пропускаемых. Ключ общий для утреннего прохода и опроса.
-func (s *Service) dueEvent(account *domain.Account, issue *domain.Issue, now time.Time) (domain.Notification, bool) {
-	today := collegetime.Today(now)
-	if issue.DueDate != today || issue.AssignedToID() != account.RedmineUserID || issue.Status.IsClosed ||
-		slices.Contains(s.cfg.DueSkipStatusIDs, issue.Status.ID) || now.In(collegetime.TZ()).Hour() < s.cfg.DueReminderHour {
-		return domain.Notification{}, false
-	}
+func dueFor(issue *domain.Issue, me int64, now time.Time) bool {
+	return issue.DueDate == collegetime.Today(now) && issue.AssignedToID() == me && !issue.Status.IsClosed &&
+		!isDone(issue.Status) && !strings.EqualFold(strings.TrimSpace(issue.Status.Name), "Archive")
+}
 
-	return watchContext{userID: account.UserID}.event("d:"+strconv.FormatInt(issue.ID, 10)+":"+today,
-		domain.EventDueToday, issue, 0, pushTitle(issue), "Сегодня срок задачи", now), true
+// Redmine хранит только дату. Срок истекает в полночь следующего дня.
+// Опрос изменений и ежедневный проход используют одинаковые ключи.
+func dueEvents(account *domain.Account, issue *domain.Issue, now time.Time) []domain.Notification {
+	if !dueFor(issue, account.RedmineUserID, now) {
+		return nil
+	}
+	local := now.In(collegetime.TZ())
+	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, collegetime.TZ())
+	key := strconv.FormatInt(issue.ID, 10) + ":" + issue.DueDate
+	w := watchContext{userID: account.UserID}
+	var events []domain.Notification
+	if now.Sub(start) <= notifyMaxAge && !issue.CreatedOn.After(start) {
+		events = append(events, w.event("d:"+key, domain.EventDueToday, issue, 0, pushTitle(issue), "Сегодня последний день выполнения задачи", start))
+	}
+	events = append(events, w.event("d2:"+key, domain.EventDueSoon, issue, 0, pushTitle(issue), "До конца срока задачи осталось 2 часа", start.Add(22*time.Hour)))
+	return events
 }

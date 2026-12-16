@@ -205,9 +205,7 @@ func (s *Service) pollAccount(ctx context.Context, account *domain.Account) erro
 	// Срок, ставший сегодняшним после утреннего прохода (назначили, перенесли), -
 	// по задачам на мне из того же окна, без лишних запросов
 	for i := range assigned.issues {
-		if event, ok := s.dueEvent(account, &assigned.issues[i], now); ok {
-			events = append(events, event)
-		}
+		events = append(events, dueEvents(account, &assigned.issues[i], now)...)
 	}
 
 	added, err := s.notifications.Add(ctx, events)

@@ -13,7 +13,9 @@ const (
 	// EventCommentReminder - пользователь изменил задачу и не оставил комментарий.
 	EventCommentReminder = "comment_reminder"
 	// EventDueToday - сегодня срок задачи пользователя.
-	EventDueToday = "due_today"
+	EventDueToday      = "due_today"
+	EventDueSoon       = "due_soon"
+	EventMissingResult = "missing_result"
 )
 
 // Notification - событие в очереди push.

@@ -221,7 +221,7 @@ func TestRedmineDisabledNeedsNoSecret(t *testing.T) {
 	if r.Enabled || r.URL != "https://pm.students.it-college.ru" || r.Timeout != 5*time.Second ||
 		r.RequestBudget != cfg.Server.WriteTimeout-time.Second ||
 		r.PollInterval != 5*time.Minute || r.CommentReminderDelay != 15*time.Minute ||
-		r.DueReminderHour != 9 || !slices.Equal(r.DueSkipStatusIDs, []int64{3, 5}) ||
+		!slices.Equal(r.DueSkipStatusIDs, []int64{3, 5}) ||
 		r.AccountTTL != cfg.Auth.RefreshTokenTTL {
 		t.Errorf("unexpected Redmine defaults: %+v", r)
 	}
@@ -315,8 +315,6 @@ func TestRedmineLimits(t *testing.T) {
 		{"REDMINE_POLL_INTERVAL", "30s"},
 		{"REDMINE_COMMENT_REMINDER_DELAY", "30s"},
 		{"REDMINE_COMMENT_REMINDER_DELAY", "13h"},
-		{"REDMINE_DUE_REMINDER_HOUR", "24"},
-		{"REDMINE_DUE_REMINDER_HOUR", "-1"},
 		{"REDMINE_DUE_SKIP_STATUS_IDS", "3,x"},
 		{"REDMINE_DUE_SKIP_STATUS_IDS", "0"},
 	} {
